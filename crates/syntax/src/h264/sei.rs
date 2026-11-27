@@ -3,6 +3,7 @@
 
 use crate::bitread::{BitReader, FieldSink};
 use crate::h264::Sps;
+use crate::sei_common as common;
 use crate::Error;
 
 #[derive(Debug, Clone)]
@@ -47,6 +48,7 @@ impl SeiMessage {
             129 => "active_parameter_sets",
             137 => "mastering_display_colour_volume",
             144 => "content_light_level_info",
+            147 => "alternative_transfer_characteristics",
             _ => "sei_payload",
         }
     }
@@ -124,6 +126,10 @@ fn parse_payload<S: FieldSink>(
     payload_size: u32,
     sps: Option<&Sps>,
 ) -> Result<SeiPayload, Error> {
+    let other = || SeiPayload::Other {
+        payload_type,
+        size: payload_size,
+    };
     match payload_type {
         0 => {
             let seq_parameter_set_id = r.ue("seq_parameter_set_id")?;
@@ -175,6 +181,12 @@ fn parse_payload<S: FieldSink>(
                 pic_struct,
             })
         }
+        4 => common::user_data_registered_itu_t_t35(r, payload_size).map(|_| other()),
+        5 => common::user_data_unregistered(r, payload_size).map(|_| other()),
+        45 => common::frame_packing_arrangement(r, false).map(|_| other()),
+        137 => common::mastering_display_colour_volume(r).map(|_| other()),
+        144 => common::content_light_level_info(r).map(|_| other()),
+        147 => common::alternative_transfer_characteristics(r).map(|_| other()),
         6 => {
             let recovery_frame_cnt = r.ue("recovery_frame_cnt")?;
             let exact_match_flag = r.flag("exact_match_flag")?;

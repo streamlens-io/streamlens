@@ -7,10 +7,17 @@ use crate::Error;
 /// HRD parameters (E.2.2).
 #[derive(Debug, Clone, Default)]
 pub struct HrdParams {
+    pub nal_hrd_parameters_present: bool,
+    pub vcl_hrd_parameters_present: bool,
     pub initial_cpb_removal_delay_length: u8,
     pub au_cpb_removal_delay_length: u8,
     pub dpb_output_delay_length: u8,
     pub sub_pic_hrd_params_present: bool,
+    pub sub_pic_cpb_params_in_pic_timing_sei: bool,
+    pub du_cpb_removal_delay_increment_length: u8,
+    pub dpb_output_delay_du_length: u8,
+    /// CpbCnt of the highest sub-layer (cpb_cnt_minus1 + 1).
+    pub cpb_cnt: u32,
 }
 
 /// One decoded short-term reference picture set (resolved delta POCs from current).
@@ -573,11 +580,18 @@ pub(crate) fn parse_hrd<S: FieldSink>(
     max_num_sub_layers_minus1: u8,
 ) -> Result<HrdParams, Error> {
     r.group("hrd_parameters", |r| {
+        // Lengths inferred as 24 bits when absent (E.3.2).
         let mut hrd = HrdParams {
+            nal_hrd_parameters_present: false,
+            vcl_hrd_parameters_present: false,
             initial_cpb_removal_delay_length: 24,
             au_cpb_removal_delay_length: 24,
             dpb_output_delay_length: 24,
             sub_pic_hrd_params_present: false,
+            sub_pic_cpb_params_in_pic_timing_sei: false,
+            du_cpb_removal_delay_increment_length: 24,
+            dpb_output_delay_du_length: 24,
+            cpb_cnt: 1,
         };
 
         let mut nal_hrd_present = false;
@@ -586,13 +600,18 @@ pub(crate) fn parse_hrd<S: FieldSink>(
         if common_inf_present {
             nal_hrd_present = r.flag("nal_hrd_parameters_present_flag")?;
             vcl_hrd_present = r.flag("vcl_hrd_parameters_present_flag")?;
+            hrd.nal_hrd_parameters_present = nal_hrd_present;
+            hrd.vcl_hrd_parameters_present = vcl_hrd_present;
             if nal_hrd_present || vcl_hrd_present {
                 hrd.sub_pic_hrd_params_present = r.flag("sub_pic_hrd_params_present_flag")?;
                 if hrd.sub_pic_hrd_params_present {
                     r.u(8, "tick_divisor_minus2")?;
-                    r.u(5, "du_cpb_removal_delay_increment_length_minus1")?;
-                    r.flag("sub_pic_cpb_params_in_pic_timing_sei_flag")?;
-                    r.u(5, "dpb_output_delay_du_length_minus1")?;
+                    hrd.du_cpb_removal_delay_increment_length =
+                        r.u(5, "du_cpb_removal_delay_increment_length_minus1")? as u8 + 1;
+                    hrd.sub_pic_cpb_params_in_pic_timing_sei =
+                        r.flag("sub_pic_cpb_params_in_pic_timing_sei_flag")?;
+                    hrd.dpb_output_delay_du_length =
+                        r.u(5, "dpb_output_delay_du_length_minus1")? as u8 + 1;
                 }
                 r.u(4, "bit_rate_scale")?;
                 r.u(4, "cpb_size_scale")?;
@@ -626,6 +645,7 @@ pub(crate) fn parse_hrd<S: FieldSink>(
             } else {
                 1u32
             };
+            hrd.cpb_cnt = cpb_cnt;
             // sub_layer_hrd_parameters — skip CPB entries for nal/vcl if present.
             for _ in 0..if nal_hrd_present { 1 } else { 0 } + if vcl_hrd_present { 1 } else { 0 } {
                 parse_sub_layer_hrd(r, cpb_cnt, hrd.sub_pic_hrd_params_present)?;

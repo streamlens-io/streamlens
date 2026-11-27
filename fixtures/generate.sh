@@ -40,6 +40,18 @@ $FF -f lavfi -i "$SRC" -c:v libx265 -x265-params "bframes=2:keyint=25" \
 $FF -f lavfi -i "$SRC" -c:v libx265 -x265-params "bframes=2:keyint=25:sao=1" \
     -pix_fmt yuv420p hevc_8bit.265
 
+# SEI messages from the encoders: HRD timing, HDR metadata, frame packing,
+# decoded picture hashes and user data (1 s each)
+SEI_SRC="testsrc2=size=320x240:rate=25:duration=1"
+HDR="master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)"
+$FF -f lavfi -i "$SEI_SRC" -c:v libx264 -pix_fmt yuv420p \
+    -x264-params "nal-hrd=vbr:vbv-bufsize=1000:vbv-maxrate=1000:pic-struct=1:frame-packing=3:${HDR/master-display/mastering-display}:cll=1000,400" \
+    -bsf:v "h264_metadata=sei_user_data=a3c0b1d2-0000-4000-8000-0123456789ab+hello" \
+    h264_sei.264
+$FF -f lavfi -i "$SEI_SRC" -c:v libx265 -pix_fmt yuv420p \
+    -x265-params "$HDR:max-cll=1000,400:hash=1:hrd=1:vbv-bufsize=1000:vbv-maxrate=1000:atc-sei=18:info=1" \
+    hevc_sei.265
+
 # HLS VOD playlist with fMP4 segments (init + 1 s media segments), the
 # shape camera/cloud HLS uses
 mkdir -p hls

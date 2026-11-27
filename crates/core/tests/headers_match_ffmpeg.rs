@@ -112,6 +112,8 @@ fn headers_match_ffmpeg_trace() {
         "hevc_8bit.mp4",
         "hevc_8bit.265",
         "hevc_10bit.mkv",
+        "h264_sei.264",
+        "hevc_sei.265",
     ] {
         let path = fixture(name);
         let theirs = ffmpeg_fields(&path, FRAMES);
