@@ -134,6 +134,7 @@ pub fn parse_slice_header<S: FieldSink>(
             r.u(2, "colour_plane_id")?;
         }
 
+        let mut slice_temporal_mvp_enabled_flag = false;
         let mut pic_order_cnt_lsb = 0u32;
         let mut short_term_rps = ShortTermRefPicSet::default();
         let mut lt_entries: Vec<LtEntry> = Vec::new();
@@ -206,13 +207,8 @@ pub fn parse_slice_header<S: FieldSink>(
                 }
             }
 
-            if sps
-                .vui
-                .as_ref()
-                .map(|v| v.timing_info.is_some())
-                .unwrap_or(false)
-            {
-                r.flag("slice_temporal_mvp_enabled_flag")?;
+            if sps.sps_temporal_mvp_enabled_flag {
+                slice_temporal_mvp_enabled_flag = r.flag("slice_temporal_mvp_enabled_flag")?;
             }
         }
 
@@ -253,11 +249,15 @@ pub fn parse_slice_header<S: FieldSink>(
                 num_ref_idx_active[1] = 0;
             }
 
-            // ref_pic_lists_modification (7.3.6.2).
+            // ref_pic_lists_modification (7.3.6.2). NumPicTotalCurr (7-55):
+            // the RPS pictures the current picture uses (pps_curr_pic_ref,
+            // SCC only, is not parsed).
             if pps.lists_modification_present_flag {
-                // NumPicTotalCurr: number of reference pictures in the current RPS
-                // used by the slice. Approximate as num_ref_idx_active[0] + [1].
-                let num_pic_total_curr = num_ref_idx_active[0] + num_ref_idx_active[1];
+                let num_pic_total_curr = (short_term_rps.used_by_curr_s0.iter())
+                    .chain(&short_term_rps.used_by_curr_s1)
+                    .filter(|&&u| u)
+                    .count() as u32
+                    + lt_entries.iter().filter(|e| e.used_by_curr).count() as u32;
                 if num_pic_total_curr > 1 {
                     if r.flag("ref_pic_list_modification_flag_l0")? {
                         let bits = ceil_log2(num_pic_total_curr);
@@ -281,12 +281,15 @@ pub fn parse_slice_header<S: FieldSink>(
                 r.flag("cabac_init_flag")?;
             }
 
-            // collocated fields: collocated_from_l0_flag for B slices.
-            // Approximation: slice_temporal_mvp_enabled assumed true.
-            if slice_type == SliceType::B {
-                r.flag("collocated_from_l0_flag")?;
+            if slice_temporal_mvp_enabled_flag {
+                // Inferred 1 when absent (7.4.7.1).
+                let collocated_from_l0_flag =
+                    slice_type != SliceType::B || r.flag("collocated_from_l0_flag")?;
+                let list = if collocated_from_l0_flag { 0 } else { 1 };
+                if num_ref_idx_active[list] > 1 {
+                    r.ue("collocated_ref_idx")?;
+                }
             }
-            // collocated_ref_idx omitted (only when num_ref > 1; skip conservatively).
 
             // pred_weight_table (7.3.6.3)
             let parse_pwt = (pps.weighted_pred_flag && slice_type == SliceType::P)
@@ -312,19 +315,24 @@ pub fn parse_slice_header<S: FieldSink>(
             r.se("slice_cb_qp_offset")?;
             r.se("slice_cr_qp_offset")?;
         }
+        if pps.chroma_qp_offset_list_enabled_flag {
+            r.flag("cu_chroma_qp_offset_enabled_flag")?;
+        }
 
-        // deblocking filter override + loop filter across slices (optional fields)
-        if pps.deblocking_filter_control_present_flag
+        // Inferred from the PPS when not overridden (7.4.7.1).
+        let mut slice_deblocking_filter_disabled_flag = pps.deblocking_filter_disabled_flag;
+        if pps.deblocking_filter_override_enabled_flag
             && r.flag("deblocking_filter_override_flag")?
         {
-            r.flag("slice_deblocking_filter_disabled_flag")?;
-            if !pps.deblocking_filter_disabled_flag {
+            slice_deblocking_filter_disabled_flag =
+                r.flag("slice_deblocking_filter_disabled_flag")?;
+            if !slice_deblocking_filter_disabled_flag {
                 r.se("slice_beta_offset_div2")?;
                 r.se("slice_tc_offset_div2")?;
             }
         }
         if pps.loop_filter_across_slices_enabled_flag
-            && (sao_luma || sao_chroma || !pps.deblocking_filter_disabled_flag)
+            && (sao_luma || sao_chroma || !slice_deblocking_filter_disabled_flag)
         {
             r.flag("slice_loop_filter_across_slices_enabled_flag")?;
         }
@@ -377,17 +385,32 @@ fn parse_pred_weight_table<S: FieldSink>(
         if chroma {
             r.se("delta_chroma_log2_weight_denom")?;
         }
+        // Per list: every luma flag, then every chroma flag, then the
+        // weights. The flags are present for each reference whose POC
+        // differs from the current picture's, which is all of them without
+        // SCC current-picture referencing.
         let lists = if slice_type == SliceType::B { 2 } else { 1 };
-        for &n_active in num_ref_idx_active.iter().take(lists) {
-            for _ in 0..n_active {
-                if r.flag("luma_weight_flag")? {
-                    r.se("delta_luma_weight")?;
-                    r.se("luma_offset")?;
+        for (l, &n_active) in num_ref_idx_active.iter().take(lists).enumerate() {
+            let n = n_active as usize;
+            let mut luma = vec![false; n];
+            let mut chroma_w = vec![false; n];
+            for f in luma.iter_mut() {
+                *f = r.flag(["luma_weight_l0_flag", "luma_weight_l1_flag"][l])?;
+            }
+            if chroma {
+                for f in chroma_w.iter_mut() {
+                    *f = r.flag(["chroma_weight_l0_flag", "chroma_weight_l1_flag"][l])?;
                 }
-                if chroma && r.flag("chroma_weight_flag")? {
+            }
+            for i in 0..n {
+                if luma[i] {
+                    r.se(["delta_luma_weight_l0", "delta_luma_weight_l1"][l])?;
+                    r.se(["luma_offset_l0", "luma_offset_l1"][l])?;
+                }
+                if chroma_w[i] {
                     for _ in 0..2 {
-                        r.se("delta_chroma_weight")?;
-                        r.se("delta_chroma_offset")?;
+                        r.se(["delta_chroma_weight_l0", "delta_chroma_weight_l1"][l])?;
+                        r.se(["delta_chroma_offset_l0", "delta_chroma_offset_l1"][l])?;
                     }
                 }
             }

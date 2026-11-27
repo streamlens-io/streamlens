@@ -139,7 +139,11 @@ impl Sps {
 pub fn parse_sps<S: FieldSink>(r: &mut BitReader<'_, S>) -> Result<Sps, Error> {
     r.group("seq_parameter_set_rbsp", |r| {
         let profile_idc = r.u(8, "profile_idc")? as u8;
-        let constraint_set_flags = r.u(6, "constraint_set_flags")? as u8;
+        let mut constraint_set_flags = 0u8;
+        for i in 0..6 {
+            let f = r.flag(&format!("constraint_set{i}_flag"))?;
+            constraint_set_flags |= (f as u8) << (5 - i);
+        }
         r.u(2, "reserved_zero_2bits")?;
         let level_idc = r.u(8, "level_idc")? as u8;
         let seq_parameter_set_id = r.ue("seq_parameter_set_id")?;

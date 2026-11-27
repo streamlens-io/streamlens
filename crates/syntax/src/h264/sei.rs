@@ -61,32 +61,20 @@ pub fn parse_sei<S: FieldSink>(
     let mut messages = Vec::new();
     while r.more_rbsp_data() {
         let msg = r.group("sei_message", |r| {
-            let mut payload_type = 0u32;
-            loop {
-                let b = r.u(8, "payload_type_byte")?;
-                payload_type += b as u32;
-                if b != 0xFF {
-                    break;
-                }
-            }
-            let mut payload_size = 0u32;
-            loop {
-                let b = r.u(8, "payload_size_byte")?;
-                payload_size += b as u32;
-                if b != 0xFF {
-                    break;
-                }
-            }
+            let payload_type = sei_value(r, "last_payload_type_byte")?;
+            let payload_size = sei_value(r, "last_payload_size_byte")?;
+            r.derived("payloadType", payload_type);
+            r.derived("payloadSize", payload_size);
 
             let start_bit = r.bit_pos();
             let payload = parse_payload(r, payload_type, payload_size, sps)?;
-            // Skip to the declared payload end regardless of how much the
-            // payload parser consumed (robustness against unknown extensions).
-            let consumed = r.bit_pos() - start_bit;
-            let total = payload_size as usize * 8;
-            if consumed < total {
-                r.u_skip(total - consumed)?;
-            }
+            finish_payload(
+                r,
+                start_bit,
+                payload_size,
+                "bit_equal_to_one",
+                "bit_equal_to_zero",
+            )?;
             Ok(SeiMessage {
                 payload_type,
                 payload,
@@ -95,6 +83,39 @@ pub fn parse_sei<S: FieldSink>(
         messages.push(msg);
     }
     Ok(messages)
+}
+
+/// payloadType / payloadSize: `ff_byte`s of 0xFF, then the last byte.
+fn sei_value<S: FieldSink>(r: &mut BitReader<'_, S>, last: &str) -> Result<u32, Error> {
+    let mut v = 0u32;
+    while r.peek(8)? == 0xFF {
+        r.u(8, "ff_byte")?;
+        v += 255;
+    }
+    Ok(v + r.u(8, last)? as u32)
+}
+
+/// The end of `sei_payload()`: alignment bits when the payload stops mid
+/// byte, then whatever of the declared size was not parsed (extension
+/// data of a newer spec version).
+fn finish_payload<S: FieldSink>(
+    r: &mut BitReader<'_, S>,
+    start_bit: usize,
+    payload_size: u32,
+    one: &str,
+    zero: &str,
+) -> Result<(), Error> {
+    let end = start_bit + payload_size as usize * 8;
+    if r.bit_pos() < end && !r.bit_pos().is_multiple_of(8) {
+        r.u(1, one)?;
+        while !r.bit_pos().is_multiple_of(8) {
+            r.u(1, zero)?;
+        }
+    }
+    if r.bit_pos() < end {
+        r.u_skip(end - r.bit_pos())?;
+    }
+    Ok(())
 }
 
 fn parse_payload<S: FieldSink>(
@@ -138,6 +159,16 @@ fn parse_payload<S: FieldSink>(
                 Some(v) if v.pic_struct_present_flag => Some(r.u(4, "pic_struct")? as u8),
                 _ => None,
             };
+            if let Some(ps) = pic_struct {
+                // NumClockTS, Table D-1.
+                let num_clock_ts = [1, 1, 1, 2, 2, 3, 3, 2, 3].get(ps as usize).copied();
+                let time_offset_length = hrd.map_or(0, |h| h.time_offset_length);
+                for _ in 0..num_clock_ts.unwrap_or(0) {
+                    if r.flag("clock_timestamp_flag")? {
+                        parse_clock_timestamp(r, time_offset_length)?;
+                    }
+                }
+            }
             Ok(SeiPayload::PicTiming {
                 cpb_removal_delay,
                 dpb_output_delay,
@@ -154,9 +185,54 @@ fn parse_payload<S: FieldSink>(
                 exact_match_flag,
             })
         }
-        _ => Ok(SeiPayload::Other {
-            payload_type,
-            size: payload_size,
-        }),
+        _ => {
+            r.bytes(payload_size as usize, "payload_byte")?;
+            Ok(SeiPayload::Other {
+                payload_type,
+                size: payload_size,
+            })
+        }
     }
+}
+
+/// One clock timestamp of `pic_timing` (D.1.3), with the derived
+/// `hh:mm:ss:ff`.
+fn parse_clock_timestamp<S: FieldSink>(
+    r: &mut BitReader<'_, S>,
+    time_offset_length: u8,
+) -> Result<(), Error> {
+    r.group("clock_timestamp", |r| {
+        r.u(2, "ct_type")?;
+        r.flag("nuit_field_based_flag")?;
+        r.u(5, "counting_type")?;
+        let full = r.flag("full_timestamp_flag")?;
+        r.flag("discontinuity_flag")?;
+        r.flag("cnt_dropped_flag")?;
+        let n_frames = r.u(8, "n_frames")?;
+        let (mut h, mut m, mut s) = (None, None, None);
+        if full {
+            s = Some(r.u(6, "seconds_value")?);
+            m = Some(r.u(6, "minutes_value")?);
+            h = Some(r.u(5, "hours_value")?);
+        } else if r.flag("seconds_flag")? {
+            s = Some(r.u(6, "seconds_value")?);
+            if r.flag("minutes_flag")? {
+                m = Some(r.u(6, "minutes_value")?);
+                if r.flag("hours_flag")? {
+                    h = Some(r.u(5, "hours_value")?);
+                }
+            }
+        }
+        if time_offset_length > 0 {
+            r.i(time_offset_length, "time_offset")?;
+        }
+        if S::RECORDS {
+            let part = |v: Option<u64>| v.map_or("--".to_string(), |v| format!("{v:02}"));
+            r.derived(
+                "timecode",
+                format!("{}:{}:{}:{n_frames:02}", part(h), part(m), part(s)),
+            );
+        }
+        Ok(())
+    })
 }

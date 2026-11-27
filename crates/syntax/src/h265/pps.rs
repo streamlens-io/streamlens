@@ -37,6 +37,8 @@ pub struct Pps {
     pub lists_modification_present_flag: bool,
     pub log2_parallel_merge_level_minus2: u32,
     pub slice_segment_header_extension_present_flag: bool,
+    pub deblocking_filter_override_enabled_flag: bool,
+    pub chroma_qp_offset_list_enabled_flag: bool,
 }
 
 pub fn parse_pps<S: FieldSink>(r: &mut BitReader<'_, S>) -> Result<Pps, Error> {
@@ -91,18 +93,19 @@ pub fn parse_pps<S: FieldSink>(r: &mut BitReader<'_, S>) -> Result<Pps, Error> {
             r.flag("pps_loop_filter_across_slices_enabled_flag")?;
 
         let mut deblocking_filter_disabled_flag = false;
+        let mut deblocking_filter_override_enabled_flag = false;
         let mut pps_beta_offset_div2 = 0i32;
         let mut pps_tc_offset_div2 = 0i32;
         let deblocking_filter_control_present_flag =
             r.flag("deblocking_filter_control_present_flag")?;
         if deblocking_filter_control_present_flag {
-            let override_enabled = r.flag("deblocking_filter_override_enabled_flag")?;
+            deblocking_filter_override_enabled_flag =
+                r.flag("deblocking_filter_override_enabled_flag")?;
             deblocking_filter_disabled_flag = r.flag("pps_deblocking_filter_disabled_flag")?;
             if !deblocking_filter_disabled_flag {
                 pps_beta_offset_div2 = r.se("pps_beta_offset_div2")?;
                 pps_tc_offset_div2 = r.se("pps_tc_offset_div2")?;
             }
-            let _ = override_enabled;
         }
 
         if r.flag("pps_scaling_list_data_present_flag")? {
@@ -114,12 +117,35 @@ pub fn parse_pps<S: FieldSink>(r: &mut BitReader<'_, S>) -> Result<Pps, Error> {
         let slice_segment_header_extension_present_flag =
             r.flag("slice_segment_header_extension_present_flag")?;
 
-        // pps_extension_flag — skip.
-        if r.more_rbsp_data() {
-            let rem = r.bits_left();
-            if rem > 1 {
-                r.u_skip(rem - 1)?;
+        let mut chroma_qp_offset_list_enabled_flag = false;
+        if r.flag("pps_extension_present_flag")? {
+            let range = r.flag("pps_range_extension_flag")?;
+            r.flag("pps_multilayer_extension_flag")?;
+            r.flag("pps_3d_extension_flag")?;
+            r.flag("pps_scc_extension_flag")?;
+            r.u(4, "pps_extension_4bits")?;
+            if range {
+                chroma_qp_offset_list_enabled_flag = r.group("pps_range_extension", |r| {
+                    if transform_skip_enabled_flag {
+                        r.ue("log2_max_transform_skip_block_size_minus2")?;
+                    }
+                    r.flag("cross_component_prediction_enabled_flag")?;
+                    let list = r.flag("chroma_qp_offset_list_enabled_flag")?;
+                    if list {
+                        r.ue("diff_cu_chroma_qp_offset_depth")?;
+                        let n = r.ue("chroma_qp_offset_list_len_minus1")?;
+                        for _ in 0..=n {
+                            r.se("cb_qp_offset_list")?;
+                            r.se("cr_qp_offset_list")?;
+                        }
+                    }
+                    r.ue("log2_sao_offset_scale_luma")?;
+                    r.ue("log2_sao_offset_scale_chroma")?;
+                    Ok(list)
+                })?;
             }
+            // Multilayer, 3D and SCC extensions are not parsed.
+            r.skip_rbsp_data();
         }
 
         Ok(Pps {
@@ -155,6 +181,8 @@ pub fn parse_pps<S: FieldSink>(r: &mut BitReader<'_, S>) -> Result<Pps, Error> {
             lists_modification_present_flag,
             log2_parallel_merge_level_minus2,
             slice_segment_header_extension_present_flag,
+            deblocking_filter_override_enabled_flag,
+            chroma_qp_offset_list_enabled_flag,
         })
     })
 }

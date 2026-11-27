@@ -21,7 +21,7 @@ pub use session::{estimated_frame_bytes, Session};
 pub use streamlens_media::Source;
 /// Syntax trees for the Headers panel; re-exported so the UI depends on
 /// core only.
-pub use streamlens_syntax::{analyzer::RecordedNal, FieldNode};
+pub use streamlens_syntax::{analyzer::RecordedNal, FieldNode, FieldValue};
 pub use sweep::{Sweep, SweepFrame};
 
 /// Errors surfaced to the UI.

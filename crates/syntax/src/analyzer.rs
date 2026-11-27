@@ -85,7 +85,12 @@ pub struct RecordedNal {
     pub name: &'static str,
     /// Start-code offset within the AU.
     pub offset: usize,
+    /// Size including the start code.
     pub size: usize,
+    /// Bytes of start code in front of the NAL.
+    pub prefix: usize,
+    /// Not in the analyzed file; see [`NalSummary::inserted`].
+    pub inserted: bool,
     pub tree: crate::bitread::FieldTree,
     /// Parse error, if the NAL could not be fully parsed (tree holds the
     /// fields read up to the error).
