@@ -15,6 +15,8 @@ pub enum FieldValue {
     Flag(bool),
     /// Value derived from other fields (not read from the stream).
     Derived(String),
+    /// Payload bytes read as a whole (`bit_width` 8 per byte).
+    Bytes(Vec<u8>),
 }
 
 impl std::fmt::Display for FieldValue {
@@ -24,6 +26,12 @@ impl std::fmt::Display for FieldValue {
             FieldValue::Int(v) => write!(f, "{v}"),
             FieldValue::Flag(v) => write!(f, "{}", *v as u8),
             FieldValue::Derived(s) => write!(f, "{s}"),
+            FieldValue::Bytes(b) => {
+                for (i, byte) in b.iter().enumerate() {
+                    write!(f, "{}{byte:02x}", if i == 0 { "" } else { " " })?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -48,6 +56,8 @@ pub struct FieldTree {
 
 /// Receives parsed fields. Implementations must be cheap when disabled.
 pub trait FieldSink {
+    /// Whether fields are kept; lets readers skip building costly values.
+    const RECORDS: bool = true;
     fn field(&mut self, name: &str, value: FieldValue, bit_offset: u32, bit_width: u8);
     fn open_group(&mut self, name: &str, bit_offset: u32);
     fn close_group(&mut self);
@@ -58,6 +68,7 @@ pub trait FieldSink {
 pub struct NoRecord;
 
 impl FieldSink for NoRecord {
+    const RECORDS: bool = false;
     #[inline(always)]
     fn field(&mut self, _: &str, _: FieldValue, _: u32, _: u8) {}
     #[inline(always)]
@@ -170,6 +181,27 @@ impl<'a, S: FieldSink> BitReader<'a, S> {
         Ok(v)
     }
 
+    /// Signed fixed-width two's complement: `i(n)`.
+    pub fn i(&mut self, n: u8, name: &str) -> Result<i64, Error> {
+        let start = self.pos as u32;
+        let raw = self.read_bits(n)?;
+        let v = if n > 0 && raw >> (n - 1) & 1 == 1 {
+            raw as i64 - (1i64 << n)
+        } else {
+            raw as i64
+        };
+        self.sink.field(name, FieldValue::Int(v), start, n);
+        Ok(v)
+    }
+
+    /// The next `n` bits, without consuming or recording them.
+    pub fn peek(&mut self, n: u8) -> Result<u64, Error> {
+        let pos = self.pos;
+        let v = self.read_bits(n);
+        self.pos = pos;
+        v
+    }
+
     /// Single-bit flag: `u(1)`.
     pub fn flag(&mut self, name: &str) -> Result<bool, Error> {
         let start = self.pos as u32;
@@ -241,8 +273,44 @@ impl<'a, S: FieldSink> BitReader<'a, S> {
         Ok(())
     }
 
+    /// `n` bytes recorded as one [`FieldValue::Bytes`] field (skipped
+    /// when not recording).
+    pub fn bytes(&mut self, n: usize, name: &str) -> Result<Vec<u8>, Error> {
+        if n * 8 > self.bits_left() {
+            return Err(Error::UnexpectedEnd { bit_pos: self.pos });
+        }
+        if !S::RECORDS {
+            self.pos += n * 8;
+            return Ok(Vec::new());
+        }
+        let start = self.pos as u32;
+        let mut v = Vec::with_capacity(n);
+        for _ in 0..n {
+            v.push(self.read_bits(8)? as u8);
+        }
+        self.sink
+            .field(name, FieldValue::Bytes(v.clone()), start, 8);
+        Ok(v)
+    }
+
+    /// `rbsp_trailing_bits()` (7.3.2.11 / 7.3.2.11): the stop bit and the
+    /// zero bits up to byte alignment, when any bits are left.
+    pub fn rbsp_trailing_bits(&mut self) -> Result<(), Error> {
+        if self.bits_left() == 0 {
+            return Ok(());
+        }
+        self.u(1, "rbsp_stop_one_bit")?;
+        while !self.pos.is_multiple_of(8) {
+            self.u(1, "rbsp_alignment_zero_bit")?;
+        }
+        Ok(())
+    }
+
     /// Emit a value computed from other fields (not read from the stream).
     pub fn derived(&mut self, name: &str, value: impl std::fmt::Display) {
+        if !S::RECORDS {
+            return;
+        }
         self.sink.field(
             name,
             FieldValue::Derived(value.to_string()),
@@ -279,6 +347,13 @@ impl<'a, S: FieldSink> BitReader<'a, S> {
         }
         let stop_bit_pos = (last - 1) * 8 + (7 - self.data[last - 1].trailing_zeros() as usize);
         self.pos < stop_bit_pos
+    }
+
+    /// Skips unparsed data up to `rbsp_trailing_bits()` (extension data).
+    pub fn skip_rbsp_data(&mut self) {
+        while self.more_rbsp_data() {
+            self.pos += 1;
+        }
     }
 
     /// Skip the byte-alignment bits (rbsp_trailing_bits or byte_alignment).

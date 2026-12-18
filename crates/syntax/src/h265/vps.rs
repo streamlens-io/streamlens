@@ -18,7 +18,8 @@ pub struct Vps {
 pub fn parse_vps<S: FieldSink>(r: &mut BitReader<'_, S>) -> Result<Vps, Error> {
     r.group("video_parameter_set_rbsp", |r| {
         let vps_id = r.u(4, "vps_video_parameter_set_id")? as u8;
-        r.u(2, "vps_reserved_three_2bits")?;
+        r.flag("vps_base_layer_internal_flag")?;
+        r.flag("vps_base_layer_available_flag")?;
         let max_layers = r.u(6, "vps_max_layers_minus1")? as u8 + 1;
         let max_sub_layers_minus1 = r.u(3, "vps_max_sub_layers_minus1")? as u8;
         let max_sub_layers = max_sub_layers_minus1 + 1;
@@ -55,41 +56,31 @@ pub fn parse_vps<S: FieldSink>(r: &mut BitReader<'_, S>) -> Result<Vps, Error> {
             }
         }
 
-        r.u(6, "vps_max_layer_id")?;
+        let vps_max_layer_id = r.u(6, "vps_max_layer_id")?;
         let vps_num_layer_sets_minus1 = r.ue("vps_num_layer_sets_minus1")?;
-        // layer_id_included_flag — skip the whole matrix
         for _ in 0..vps_num_layer_sets_minus1 {
-            // max_layer_id + 1 bits per set, but we don't track layer ids;
-            // skip conservatively by reading individual flags.
-            // vps_max_layer_id was read as 6 bits above.
-            for _ in 0..max_layers {
+            for _ in 0..=vps_max_layer_id {
                 r.flag("layer_id_included_flag")?;
             }
         }
 
-        // vps_timing_info_present_flag + extension: skip gracefully.
-        if r.more_rbsp_data() {
-            let timing = r.flag("vps_timing_info_present_flag")?;
-            if timing {
-                r.u(32, "vps_num_units_in_tick")?;
-                r.u(32, "vps_time_scale")?;
-                let poc_prop = r.flag("vps_poc_proportional_to_timing_flag")?;
-                if poc_prop {
-                    r.ue("vps_num_ticks_poc_diff_one_minus1")?;
-                }
-                let num_hrd = r.ue("vps_num_hrd_parameters")?;
-                for _ in 0..num_hrd {
-                    r.ue("hrd_layer_set_idx")?;
-                    r.flag("cprms_present_flag")?;
-                    // hrd_parameters(): too complex to parse fully; skip remaining.
-                    // We record extension bytes as skipped.
-                }
+        if r.flag("vps_timing_info_present_flag")? {
+            r.u(32, "vps_num_units_in_tick")?;
+            r.u(32, "vps_time_scale")?;
+            if r.flag("vps_poc_proportional_to_timing_flag")? {
+                r.ue("vps_num_ticks_poc_diff_one_minus1")?;
             }
-            // Record remaining RBSP data as skipped (vps_extension_flag etc.)
-            let rem = r.bits_left();
-            if rem > 1 {
-                r.u_skip(rem - 1)?;
+            let num_hrd = r.ue("vps_num_hrd_parameters")?;
+            for i in 0..num_hrd {
+                r.ue("hrd_layer_set_idx")?;
+                // cprms_present_flag[0] is inferred 1 (7.4.3.1).
+                let cprms_present = i == 0 || r.flag("cprms_present_flag")?;
+                crate::h265::sps::parse_hrd(r, cprms_present, max_sub_layers_minus1)?;
             }
+        }
+        if r.flag("vps_extension_flag")? {
+            // vps_extension() (multi-layer, Annex F) is not parsed.
+            r.skip_rbsp_data();
         }
 
         Ok(Vps {

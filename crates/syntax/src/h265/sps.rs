@@ -76,6 +76,7 @@ pub struct Sps {
     pub sample_adaptive_offset_enabled: bool,
     /// Decoded short-term RPS list.
     pub short_term_ref_pic_sets: Vec<ShortTermRefPicSet>,
+    pub sps_temporal_mvp_enabled_flag: bool,
     pub long_term_ref_pics_present_flag: bool,
     pub num_long_term_ref_pics: u32,
     pub lt_ref_poc_lsb: Vec<u32>,
@@ -259,7 +260,7 @@ pub fn parse_sps<S: FieldSink>(r: &mut BitReader<'_, S>) -> Result<Sps, Error> {
             }
         }
 
-        r.flag("sps_temporal_mvp_enabled_flag")?;
+        let sps_temporal_mvp_enabled_flag = r.flag("sps_temporal_mvp_enabled_flag")?;
         r.flag("strong_intra_smoothing_enabled_flag")?;
 
         let vui = if r.flag("vui_parameters_present_flag")? {
@@ -268,12 +269,32 @@ pub fn parse_sps<S: FieldSink>(r: &mut BitReader<'_, S>) -> Result<Sps, Error> {
             None
         };
 
-        // sps_extension_flag — skip remainder.
-        if r.more_rbsp_data() {
-            let rem = r.bits_left();
-            if rem > 1 {
-                r.u_skip(rem - 1)?;
+        if r.flag("sps_extension_present_flag")? {
+            let range = r.flag("sps_range_extension_flag")?;
+            r.flag("sps_multilayer_extension_flag")?;
+            r.flag("sps_3d_extension_flag")?;
+            r.flag("sps_scc_extension_flag")?;
+            r.u(4, "sps_extension_4bits")?;
+            if range {
+                r.group("sps_range_extension", |r| {
+                    for f in [
+                        "transform_skip_rotation_enabled_flag",
+                        "transform_skip_context_enabled_flag",
+                        "implicit_rdpcm_enabled_flag",
+                        "explicit_rdpcm_enabled_flag",
+                        "extended_precision_processing_flag",
+                        "intra_smoothing_disabled_flag",
+                        "high_precision_offsets_enabled_flag",
+                        "persistent_rice_adaptation_enabled_flag",
+                        "cabac_bypass_alignment_enabled_flag",
+                    ] {
+                        r.flag(f)?;
+                    }
+                    Ok(())
+                })?;
             }
+            // Multilayer, 3D and SCC extensions are not parsed.
+            r.skip_rbsp_data();
         }
 
         Ok(Sps {
@@ -297,6 +318,7 @@ pub fn parse_sps<S: FieldSink>(r: &mut BitReader<'_, S>) -> Result<Sps, Error> {
             log2_diff_max_min_luma_transform_block_size,
             sample_adaptive_offset_enabled,
             short_term_ref_pic_sets,
+            sps_temporal_mvp_enabled_flag,
             long_term_ref_pics_present_flag,
             num_long_term_ref_pics,
             lt_ref_poc_lsb,

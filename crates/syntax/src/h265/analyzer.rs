@@ -243,18 +243,26 @@ impl AuAnalyzer for H265Analyzer {
             let result: Result<(), crate::Error> = (|| {
                 let header = h265::parse_nal_header(&mut r)?;
                 match header.nal_type {
+                    NalType::Aud => {
+                        r.u(3, "pic_type")?;
+                        r.rbsp_trailing_bits()?;
+                    }
                     NalType::Vps => {
                         h265::vps::parse_vps(&mut r)?;
+                        r.rbsp_trailing_bits()?;
                     }
                     NalType::Sps => {
                         h265::sps::parse_sps(&mut r)?;
+                        r.rbsp_trailing_bits()?;
                     }
                     NalType::Pps => {
                         h265::pps::parse_pps(&mut r)?;
+                        r.rbsp_trailing_bits()?;
                     }
                     NalType::PrefixSei | NalType::SuffixSei => {
                         let sps = self.active_sps_id.and_then(|id| self.sps.get(&id));
                         h265::sei::parse_sei(&mut r, sps)?;
+                        r.rbsp_trailing_bits()?;
                     }
                     t if t.is_vcl() => {
                         let mut peek = BitReader::new(r.remaining_data());
@@ -279,6 +287,11 @@ impl AuAnalyzer for H265Analyzer {
                             },
                         )?;
                         h265::slice::parse_slice_header(&mut r, header, sps, pps)?;
+                        // byte_alignment() ends slice_segment_header() (7.3.2.12).
+                        r.u(1, "alignment_bit_equal_to_one")?;
+                        while !r.bit_pos().is_multiple_of(8) {
+                            r.u(1, "alignment_bit_equal_to_zero")?;
+                        }
                     }
                     _ => {}
                 }
@@ -288,6 +301,8 @@ impl AuAnalyzer for H265Analyzer {
                 name: nal_type.name(),
                 offset: nal.start_code_offset,
                 size: nal.bytes.len() + (nal.payload_offset - nal.start_code_offset),
+                prefix: nal.payload_offset - nal.start_code_offset,
+                inserted: false,
                 tree: r.sink.finish(),
                 error: result.err().map(|e| e.to_string()),
             });

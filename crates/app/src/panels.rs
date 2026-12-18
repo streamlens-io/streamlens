@@ -7,7 +7,7 @@ use std::sync::Arc;
 use iced::widget::{button, column, container, row, scrollable, text, Column};
 use iced::{Element, Fill};
 use streamlens_core::StreamIndex;
-use streamlens_core::{FieldNode, RecordedNal};
+use streamlens_core::{FieldNode, FieldValue, RecordedNal};
 use streamlens_types::{FrameAnalysis, FrameType, PredMode};
 
 use crate::app::Message;
@@ -144,10 +144,16 @@ pub fn headers_view<'a>(
         col = col.push(
             button(
                 text(format!(
-                    "{} {} ({} B)",
+                    "{} {} ({} B + {} B start code){}",
                     if open { "▼" } else { "▶" },
                     nal.name,
-                    nal.size
+                    nal.size - nal.prefix,
+                    nal.prefix,
+                    if nal.inserted {
+                        " — not in file: inserted for decoding"
+                    } else {
+                        ""
+                    }
                 ))
                 .size(12),
             )
@@ -181,10 +187,23 @@ fn push_field_node<'a>(
     let indent = "    ".repeat(depth);
     if node.children.is_empty() {
         if matches {
-            let label = format!(
-                "{indent}{} = {}   ({}b @ bit {})",
-                node.name, node.value, node.bit_width, node.bit_offset
-            );
+            let label = match &node.value {
+                FieldValue::Bytes(bytes) => {
+                    const SHOWN: usize = 32;
+                    let hex = FieldValue::Bytes(bytes[..bytes.len().min(SHOWN)].to_vec());
+                    let more = if bytes.len() > SHOWN { " …" } else { "" };
+                    format!(
+                        "{indent}{} = {hex}{more}   ({} B @ bit {})",
+                        node.name,
+                        bytes.len(),
+                        node.bit_offset
+                    )
+                }
+                value => format!(
+                    "{indent}{} = {value}   ({}b @ bit {})",
+                    node.name, node.bit_width, node.bit_offset
+                ),
+            };
             col = col.push(text(label).size(11));
         }
     } else {

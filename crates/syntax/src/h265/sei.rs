@@ -65,29 +65,19 @@ pub fn parse_sei<S: FieldSink>(
     let mut messages = Vec::new();
     while r.more_rbsp_data() {
         let msg = r.group("sei_message", |r| {
-            let mut payload_type = 0u32;
-            loop {
-                let b = r.u(8, "payload_type_byte")?;
-                payload_type += b as u32;
-                if b != 0xFF {
-                    break;
-                }
-            }
-            let mut payload_size = 0u32;
-            loop {
-                let b = r.u(8, "payload_size_byte")?;
-                payload_size += b as u32;
-                if b != 0xFF {
-                    break;
-                }
-            }
+            let payload_type = sei_value(r, "last_payload_type_byte")?;
+            let payload_size = sei_value(r, "last_payload_size_byte")?;
+            r.derived("payloadType", payload_type);
+            r.derived("payloadSize", payload_size);
             let start_bit = r.bit_pos();
             let payload = parse_payload(r, payload_type, payload_size, sps)?;
-            let consumed = r.bit_pos() - start_bit;
-            let total = payload_size as usize * 8;
-            if consumed < total {
-                r.u_skip(total - consumed)?;
-            }
+            finish_payload(
+                r,
+                start_bit,
+                payload_size,
+                "payload_bit_equal_to_one",
+                "payload_bit_equal_to_zero",
+            )?;
             Ok(SeiMessage {
                 payload_type,
                 payload,
@@ -96,6 +86,39 @@ pub fn parse_sei<S: FieldSink>(
         messages.push(msg);
     }
     Ok(messages)
+}
+
+/// payloadType / payloadSize: `ff_byte`s of 0xFF, then the last byte.
+fn sei_value<S: FieldSink>(r: &mut BitReader<'_, S>, last: &str) -> Result<u32, Error> {
+    let mut v = 0u32;
+    while r.peek(8)? == 0xFF {
+        r.u(8, "ff_byte")?;
+        v += 255;
+    }
+    Ok(v + r.u(8, last)? as u32)
+}
+
+/// The end of `sei_payload()`: alignment bits when the payload stops mid
+/// byte, then whatever of the declared size was not parsed (extension
+/// data of a newer spec version).
+fn finish_payload<S: FieldSink>(
+    r: &mut BitReader<'_, S>,
+    start_bit: usize,
+    payload_size: u32,
+    one: &str,
+    zero: &str,
+) -> Result<(), Error> {
+    let end = start_bit + payload_size as usize * 8;
+    if r.bit_pos() < end && !r.bit_pos().is_multiple_of(8) {
+        r.u(1, one)?;
+        while !r.bit_pos().is_multiple_of(8) {
+            r.u(1, zero)?;
+        }
+    }
+    if r.bit_pos() < end {
+        r.u_skip(end - r.bit_pos())?;
+    }
+    Ok(())
 }
 
 fn hrd(sps: Option<&Sps>) -> Option<&HrdParams> {
@@ -185,9 +208,12 @@ fn parse_payload<S: FieldSink>(
                 max_pic_average_light_level,
             })
         }
-        _ => Ok(SeiPayload::Other {
-            payload_type,
-            size: payload_size,
-        }),
+        _ => {
+            r.bytes(payload_size as usize, "payload_byte")?;
+            Ok(SeiPayload::Other {
+                payload_type,
+                size: payload_size,
+            })
+        }
     }
 }

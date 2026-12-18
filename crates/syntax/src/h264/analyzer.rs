@@ -212,15 +212,22 @@ impl AuAnalyzer for H264Analyzer {
             let result: Result<(), crate::Error> = (|| {
                 let header = h264::parse_nal_header(&mut r)?;
                 match header.nal_type {
+                    NalType::AccessUnitDelimiter => {
+                        r.u(3, "primary_pic_type")?;
+                        r.rbsp_trailing_bits()?;
+                    }
                     NalType::Sps => {
                         h264::sps::parse_sps(&mut r)?;
+                        r.rbsp_trailing_bits()?;
                     }
                     NalType::Pps => {
                         h264::pps::parse_pps(&mut r)?;
+                        r.rbsp_trailing_bits()?;
                     }
                     NalType::Sei => {
                         let sps = self.active_sps.and_then(|id| self.sps.get(&id));
                         h264::sei::parse_sei(&mut r, sps)?;
+                        r.rbsp_trailing_bits()?;
                     }
                     NalType::SliceIdr | NalType::SliceNonIdr => {
                         let mut peek = BitReader::new(r.remaining_data());
@@ -243,6 +250,12 @@ impl AuAnalyzer for H264Analyzer {
                             },
                         )?;
                         h264::slice::parse_slice_header(&mut r, header, sps, pps)?;
+                        // slice_data() starts byte-aligned under CABAC (7.3.4).
+                        if pps.entropy_coding_mode_flag {
+                            while !r.bit_pos().is_multiple_of(8) {
+                                r.u(1, "cabac_alignment_one_bit")?;
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -252,6 +265,8 @@ impl AuAnalyzer for H264Analyzer {
                 name: nal_type.name(),
                 offset: nal.start_code_offset,
                 size: nal.bytes.len() + (nal.payload_offset - nal.start_code_offset),
+                prefix: nal.payload_offset - nal.start_code_offset,
+                inserted: false,
                 tree: r.sink.finish(),
                 error: result.err().map(|e| e.to_string()),
             });

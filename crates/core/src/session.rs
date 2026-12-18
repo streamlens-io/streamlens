@@ -99,7 +99,18 @@ impl Session {
         reader.seek(decode_index)?;
         let au = reader.next_au()?;
         let analyzer = self.analyzer.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(analyzer.record_au(&au.data))
+        let mut nals = analyzer.record_au(&au.data);
+        // Parameter sets the index inserted for decoding are not in the file.
+        let index = self.index.get();
+        if let Some(summary) = index.analysis.get(decode_index as usize) {
+            for nal in &mut nals {
+                nal.inserted = summary
+                    .nals
+                    .iter()
+                    .any(|s| s.inserted && s.offset == nal.offset);
+            }
+        }
+        Ok(nals)
     }
 
     /// Returns the decoded frame at `decode_index`. On a miss the streaming
