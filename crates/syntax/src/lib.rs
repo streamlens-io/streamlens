@@ -9,6 +9,7 @@ pub mod diag;
 pub mod h264;
 pub mod h265;
 pub mod nal;
+mod sei_common;
 
 pub use analyzer::{AuAnalyzer, AuSummary, Insertion, NalSummary};
 
