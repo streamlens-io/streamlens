@@ -56,6 +56,11 @@ fn ffmpeg_fields(path: &std::path::Path, frames: usize) -> Vec<Vec<Vec<Field>>> 
         if !bits.chars().all(|c| c == '0' || c == '1') {
             continue;
         }
+        // An SEI payload ffmpeg does not parse (ffmpeg 6.1: H.264 frame
+        // packing arrangement) comes as raw bytes: nothing to compare.
+        if name.starts_with("payload_byte[") {
+            continue;
+        }
         if name == "forbidden_zero_bit" && offset == 0 {
             packet.push(Vec::new());
             lengths.clear();
