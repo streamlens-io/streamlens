@@ -15,8 +15,10 @@ type Field = (u32, String, i64);
 /// Per packet, per NAL: ffmpeg's fields. A NAL starts at its
 /// `forbidden_zero_bit`.
 fn ffmpeg_fields(path: &std::path::Path, frames: usize) -> Vec<Vec<Vec<Field>>> {
+    // -nostats: ffmpeg 6.1 ends its progress line with '\r', so the next
+    // `Packet:` log line would not start at a line start.
     let out = std::process::Command::new("ffmpeg")
-        .args(["-nostdin", "-loglevel", "trace", "-i"])
+        .args(["-nostdin", "-nostats", "-loglevel", "trace", "-i"])
         .arg(path)
         .args(["-map", "0:v:0", "-frames:v"])
         .arg(frames.to_string())
@@ -52,6 +54,11 @@ fn ffmpeg_fields(path: &std::path::Path, frames: usize) -> Vec<Vec<Vec<Field>>> 
             continue;
         };
         if !bits.chars().all(|c| c == '0' || c == '1') {
+            continue;
+        }
+        // An SEI payload ffmpeg does not parse (ffmpeg 6.1: H.264 frame
+        // packing arrangement) comes as raw bytes: nothing to compare.
+        if name.starts_with("payload_byte[") {
             continue;
         }
         if name == "forbidden_zero_bit" && offset == 0 {
