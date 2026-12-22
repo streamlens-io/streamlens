@@ -488,6 +488,33 @@ fn h265_stages_residual_nonzero_and_small() {
     );
 }
 
+/// Holds for every block, also those without a residual (skip, cbf = 0).
+#[test]
+fn h265_predicted_plus_residual_is_unfiltered() {
+    for (n, picture) in decode_all("hevc_8bit.265", true).iter().enumerate() {
+        let stages = &picture.analysis.stages;
+        let predicted = stages.predicted.as_ref().unwrap();
+        let unfiltered = stages.unfiltered.as_ref().unwrap();
+        let residual = stages.residual.as_ref().unwrap();
+        for plane in 0..3 {
+            let width = predicted.plane_dims(plane).0 as usize;
+            for (i, &r) in residual.planes[plane].iter().enumerate() {
+                // The decoder stores the residual clamped to 8 bits.
+                if r == -128 || r == 127 {
+                    continue;
+                }
+                assert_eq!(
+                    predicted.planes[plane][i] as i16 + r,
+                    unfiltered.planes[plane][i] as i16,
+                    "picture {n} plane {plane} ({}, {})",
+                    i % width,
+                    i / width
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn h265_stages_unfiltered_differs_from_decoded() {
     // The hevc_8bit fixture must have SAO or deblocking enabled (default for Main profile).

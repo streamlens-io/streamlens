@@ -1,0 +1,146 @@
+From 1d9af9aee3b6861683d53d19458f62db03f6d7c8 Mon Sep 17 00:00:00 2001
+From: Axel Tobieson <ax2070to-s@student.lu.se>
+Date: Tue, 22 Dec 2026 23:28:13 +0100
+Subject: [PATCH] Capture the prediction of blocks without residual
+
+- image.cc: add capture_prediction(), which copies a just-predicted block
+  from the main plane to the prediction plane.
+- motion.cc, slice.cc: call it after inter prediction of each PU and
+  after intra prediction of each TU.
+- transform.cc: drop the capture in the residual path, which left skipped
+  blocks and TUs with cbf=0 at zero.
+---
+ libde265/image.cc     | 14 ++++++++++++++
+ libde265/image.h      |  5 +++++
+ libde265/motion.cc    | 10 ++++++++++
+ libde265/slice.cc     |  1 +
+ libde265/transform.cc | 24 +++---------------------
+ 5 files changed, 33 insertions(+), 21 deletions(-)
+
+diff --git a/libde265/image.cc b/libde265/image.cc
+index 8d4bdb5..5246dc5 100644
+--- a/libde265/image.cc
++++ b/libde265/image.cc
+@@ -266,6 +266,20 @@ void de265_image::alloc_internals_planes(bool save_prediction, bool save_residua
+ }
+ 
+ 
++void de265_image::capture_prediction(int cIdx, int x, int y, int w, int h)
++{
++  if (pixels_prediction[cIdx] == nullptr || high_bit_depth(cIdx)) return;
++
++  const ptrdiff_t plane_stride = get_image_stride(cIdx);
++  const ptrdiff_t offset = x + y * plane_stride;
++  const uint8_t* src = get_image_plane(cIdx) + offset;
++  uint8_t*       dst = pixels_prediction[cIdx] + offset;
++  for (int row = 0; row < h; row++) {
++    memcpy(dst + row * plane_stride, src + row * plane_stride, w);
++  }
++}
++
++
+ void de265_image::release_internals_planes()
+ {
+   for (int c = 0; c < 3; c++) {
+diff --git a/libde265/image.h b/libde265/image.h
+index 4d20345..f5fd7e8 100644
+--- a/libde265/image.h
++++ b/libde265/image.h
+@@ -880,6 +880,11 @@ public:
+   void alloc_internals_planes(bool save_prediction, bool save_residual, bool save_tr_coeff,
+                                bool save_unfiltered, bool save_ctb_bits);
+ 
++  // Copy a just-predicted block from the main plane to the prediction plane,
++  // before any residual is added. No-op when the plane is not requested;
++  // 8-bit only. Position and size are in samples of channel cIdx.
++  void capture_prediction(int cIdx, int x, int y, int w, int h);
++
+   // Release internals planes (called from release()).
+   void release_internals_planes();
+ 
+diff --git a/libde265/motion.cc b/libde265/motion.cc
+index 7c30f3f..1b852db 100644
+--- a/libde265/motion.cc
++++ b/libde265/motion.cc
+@@ -2208,6 +2208,16 @@ void decode_prediction_unit(base_context* ctx,
+ 
+   generate_inter_prediction_samples(ctx,shdr, img, xC,yC, xB,yB, nCS, nPbW,nPbH, &vi);
+ 
++  {
++    const seq_parameter_set& sps = img->get_sps();
++    const int xP = xC+xB, yP = yC+yB;
++    img->capture_prediction(0, xP, yP, nPbW, nPbH);
++    for (int cIdx = 1; cIdx < 3; cIdx++) {
++      img->capture_prediction(cIdx, xP/sps.SubWidthC, yP/sps.SubHeightC,
++                              nPbW/sps.SubWidthC, nPbH/sps.SubHeightC);
++    }
++  }
++
+ 
+   img->set_mv_info(xC+xB,yC+yB,nPbW,nPbH, vi);
+ }
+diff --git a/libde265/slice.cc b/libde265/slice.cc
+index e05b36d..6579db7 100644
+--- a/libde265/slice.cc
++++ b/libde265/slice.cc
+@@ -3487,6 +3487,7 @@ static void decode_TU(thread_context* tctx,
+     }
+ 
+     decode_intra_prediction(img, x0, y0, intraPredMode, nT, cIdx);
++    img->capture_prediction(cIdx, x0, y0, nT, nT);
+ 
+ 
+     residualDpcm = sps.range_extension.implicit_rdpcm_enabled_flag &&
+diff --git a/libde265/transform.cc b/libde265/transform.cc
+index 56d6a7e..2c8fafb 100644
+--- a/libde265/transform.cc
++++ b/libde265/transform.cc
+@@ -22,7 +22,6 @@
+ #include "util.h"
+ 
+ #include <assert.h>
+-#include <string.h>
+ 
+ 
+ const int tab8_22[] = { 29,30,31,32,33,33,34,34,35,35,36,36,37 /*,37*/ };
+@@ -402,24 +401,6 @@ void scale_coefficients_internal(thread_context* tctx,
+   //assert(intra == (tctx->img->get_pred_mode(xT,yT)==MODE_INTRA));
+   int cuPredModeIntra = (tctx->img->get_pred_mode(xT,yT)==MODE_INTRA);
+ 
+-  // --- internals: capture prediction (8-bit only) ---
+-  // pred currently holds the intra/inter prediction samples; copy before add_residual.
+-  const bool capture_pred = (sizeof(pixel_t)==1) &&
+-                             (tctx->img->pixels_prediction[cIdx] != nullptr);
+-  const bool capture_res  = (sizeof(pixel_t)==1) &&
+-                             (tctx->img->pixels_residual[cIdx]   != nullptr);
+-  if (capture_pred || capture_res) {
+-    // Store the prediction block so we can compute residual after.
+-    // We write directly to the internals plane (same stride as main plane).
+-    if (capture_pred) {
+-      uint8_t* dst = tctx->img->pixels_prediction[cIdx] +
+-                     xT + static_cast<ptrdiff_t>(yT) * stride;
+-      const uint8_t* src = reinterpret_cast<const uint8_t*>(pred);
+-      for (int row = 0; row < nT; row++)
+-        memcpy(dst + row * stride, src + row * stride, nT);
+-    }
+-  }
+-
+   bool rotateCoeffs = (sps.range_extension.transform_skip_rotation_enabled_flag &&
+                        nT == 4 &&
+                        cuPredModeIntra);
+@@ -654,9 +635,10 @@ void scale_coefficients_internal(thread_context* tctx,
+   }
+ 
+   // --- internals: capture residual (8-bit only) ---
+-  // pred now holds reconstructed samples; prediction plane (captured above) holds prediction.
++  // pred now holds reconstructed samples; the prediction plane was filled by
++  // de265_image::capture_prediction when the block was predicted.
+   // Residual = reconstructed - prediction, stored with +128 bias as u8.
+-  if (capture_res) {
++  if (sizeof(pixel_t)==1 && tctx->img->pixels_residual[cIdx] != nullptr) {
+     const uint8_t* pred_plane = tctx->img->pixels_prediction[cIdx];
+     uint8_t*       res_plane  = tctx->img->pixels_residual[cIdx];
+     if (pred_plane && res_plane) {
+-- 
+2.39.5 (Apple Git-154)
+
