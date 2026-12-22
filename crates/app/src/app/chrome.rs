@@ -117,26 +117,30 @@ impl App {
             theme::flat("Settings", Message::ToggleSettings),
         ]);
 
-        // Everything fits one row on a wide window (overlays right-aligned
-        // via the spacer). Below the breakpoint the spacer would force
-        // clipping, so the groups flow across wrapped rows instead.
+        // On a wide window the last three groups are right-aligned and wrap
+        // among themselves when the rest of the row is too narrow for them.
+        // Below the breakpoint all groups flow across wrapped rows instead.
         if self.window_width >= 1340.0 {
-            row![
+            // 6 px fits everything on one row at the default window width.
+            let left = row![
                 theme::accent("Open", Message::OpenDialog),
                 theme::flat("Open URL…", Message::ToggleUrlDialog),
                 transport,
                 zoom,
                 order,
                 color,
-                iced::widget::space::horizontal(),
-                overlays,
-                chart_toggles,
-                reference,
             ]
-            .spacing(8)
-            .padding(8)
-            .align_y(iced::Alignment::Center)
-            .into()
+            .spacing(6)
+            .align_y(iced::Alignment::Center);
+            let right = row![overlays, chart_toggles, reference]
+                .spacing(6)
+                .align_y(iced::Alignment::Center)
+                .wrap()
+                .align_x(iced::alignment::Horizontal::Right);
+            row![left, container(right).align_right(Fill)]
+                .spacing(6)
+                .padding(8)
+                .into()
         } else {
             row![
                 theme::accent("Open", Message::OpenDialog),
