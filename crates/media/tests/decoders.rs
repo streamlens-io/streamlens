@@ -446,6 +446,137 @@ fn h264_stages_residual_nonzero() {
 
 // ─── Pixel correctness tests ──────────────────────────────────────────────────
 
+/// Writes the bits of an H.264 NAL unit.
+#[derive(Default)]
+struct BitWriter {
+    bytes: Vec<u8>,
+    used: usize,
+}
+
+impl BitWriter {
+    fn u(&mut self, bits: u32, value: u32) {
+        for i in (0..bits).rev() {
+            if self.used.is_multiple_of(8) {
+                self.bytes.push(0);
+            }
+            *self.bytes.last_mut().unwrap() |= ((value >> i & 1) as u8) << (7 - self.used % 8);
+            self.used += 1;
+        }
+    }
+
+    fn ue(&mut self, value: u32) {
+        let len = (value + 1).ilog2();
+        self.u(2 * len + 1, value + 1);
+    }
+
+    fn align(&mut self) {
+        self.used = self.bytes.len() * 8;
+    }
+
+    /// Adds the trailing bits and returns the Annex B NAL unit. The payloads
+    /// of these tests need no emulation prevention.
+    fn nal(mut self, header: u8) -> Vec<u8> {
+        self.u(1, 1);
+        [&[0, 0, 0, 1, header], self.bytes.as_slice()].concat()
+    }
+}
+
+/// Field pictures, 32x32, all I_PCM macroblocks: one access unit per field.
+/// x264 cannot make field pictures.
+fn h264_field_access_units(frames: u32) -> Vec<Vec<u8>> {
+    let mut sps = BitWriter::default();
+    sps.u(8, 77); // profile_idc: Main
+    sps.u(8, 0); // constraint flags
+    sps.u(8, 30); // level_idc
+    sps.ue(0); // seq_parameter_set_id
+    sps.ue(0); // log2_max_frame_num_minus4
+    sps.ue(2); // pic_order_cnt_type
+    sps.ue(1); // max_num_ref_frames
+    sps.u(1, 0); // gaps_in_frame_num_value_allowed_flag
+    sps.ue(1); // pic_width_in_mbs_minus1
+    sps.ue(0); // pic_height_in_map_units_minus1
+    sps.u(1, 0); // frame_mbs_only_flag
+    sps.u(1, 0); // mb_adaptive_frame_field_flag
+    sps.u(1, 1); // direct_8x8_inference_flag
+    sps.u(1, 0); // frame_cropping_flag
+    sps.u(1, 0); // vui_parameters_present_flag
+
+    let mut pps = BitWriter::default();
+    pps.ue(0); // pic_parameter_set_id
+    pps.ue(0); // seq_parameter_set_id
+    pps.u(1, 0); // entropy_coding_mode_flag
+    pps.u(1, 0); // bottom_field_pic_order_in_frame_present_flag
+    pps.ue(0); // num_slice_groups_minus1
+    pps.ue(0); // num_ref_idx_l0_default_active_minus1
+    pps.ue(0); // num_ref_idx_l1_default_active_minus1
+    pps.u(1, 0); // weighted_pred_flag
+    pps.u(2, 0); // weighted_bipred_idc
+    pps.ue(0); // pic_init_qp_minus26
+    pps.ue(0); // pic_init_qs_minus26
+    pps.ue(0); // chroma_qp_index_offset
+    pps.u(1, 0); // deblocking_filter_control_present_flag
+    pps.u(1, 0); // constrained_intra_pred_flag
+    pps.u(1, 0); // redundant_pic_cnt_present_flag
+
+    let mut units = vec![[sps.nal(0x67), pps.nal(0x68)].concat()];
+    for field in 0..2 * frames {
+        let bottom = field % 2;
+        let mut slice = BitWriter::default();
+        slice.ue(0); // first_mb_in_slice
+        slice.ue(7); // slice_type: I
+        slice.ue(0); // pic_parameter_set_id
+        slice.u(4, 0); // frame_num
+        slice.u(1, 1); // field_pic_flag
+        slice.u(1, bottom); // bottom_field_flag
+        if bottom == 0 {
+            slice.ue(field / 2 % 2); // idr_pic_id
+            slice.u(2, 0); // no_output_of_prior_pics_flag, long_term_reference_flag
+        } else {
+            slice.u(1, 0); // adaptive_ref_pic_marking_mode_flag
+        }
+        slice.ue(0); // slice_qp_delta: se(0)
+        for mb in 0..2 {
+            slice.ue(25); // mb_type: I_PCM
+            slice.align();
+            for _ in 0..384 {
+                slice.u(8, 16 + field * 8 + mb);
+            }
+        }
+        // The first field is an IDR picture, the second one cannot be.
+        let nal = slice.nal(if bottom == 0 { 0x65 } else { 0x61 });
+        if field == 0 {
+            units[0].extend(nal);
+        } else {
+            units.push(nal);
+        }
+    }
+    units
+}
+
+/// Each field is an access unit, so another decoder thread gets the second
+/// field of a picture.
+#[test]
+fn h264_analysis_covers_both_fields() {
+    let mut decoder = open_decoder(streamlens_types::Codec::H264, true).expect("open decoder");
+    let mut pictures = Vec::new();
+    for (tag, unit) in h264_field_access_units(12).iter().enumerate() {
+        decoder
+            .decode(unit, tag as u32, &mut pictures)
+            .expect("decode");
+    }
+    decoder.finish(&mut pictures).expect("finish");
+    assert_eq!(pictures.len(), 12);
+    for (n, picture) in pictures.iter().enumerate() {
+        for (i, cu) in picture.analysis.cus.iter().enumerate() {
+            assert!(
+                matches!(cu.pred, streamlens_types::analysis::PredMode::Pcm),
+                "picture {n} macroblock {i}: {:?}",
+                cu.pred
+            );
+        }
+    }
+}
+
 #[test]
 fn h264_pixels_match_ffmpeg() {
     assert_pixels_match_ffmpeg("h264_prog.264", "yuv420p");

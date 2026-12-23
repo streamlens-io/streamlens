@@ -1,0 +1,38 @@
+From ed0271d69089254ef9694f0d62cf2bce7b7b6e01 Mon Sep 17 00:00:00 2001
+From: Axel Tobieson <ax2070to-s@student.lu.se>
+Date: Wed, 23 Dec 2026 17:06:21 +0100
+Subject: [PATCH] Pass the H.264 side data pointers to the next frame thread
+
+- h264_slice.c: with field pictures, the second field is a packet of its
+  own and is decoded by the next thread. That thread still had the
+  pointers of an older picture, and wrote to freed memory.
+---
+ libavcodec/h264_slice.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
+index 7c6da47..7ea4160 100644
+--- a/libavcodec/h264_slice.c
++++ b/libavcodec/h264_slice.c
+@@ -413,6 +413,18 @@ int ff_h264_update_thread_context(AVCodecContext *dst,
+     if (ret < 0)
+         return ret;
+ 
++    /* Streamlens: the second field of a picture is decoded by the next thread,
++     * into the side data that this one allocated for the first field. */
++    h->sl_analysis_recs        = h1->sl_analysis_recs;
++    h->sl_stages_pred_y        = h1->sl_stages_pred_y;
++    h->sl_stages_pred_cb       = h1->sl_stages_pred_cb;
++    h->sl_stages_pred_cr       = h1->sl_stages_pred_cr;
++    h->sl_stages_unfilt_y      = h1->sl_stages_unfilt_y;
++    h->sl_stages_unfilt_cb     = h1->sl_stages_unfilt_cb;
++    h->sl_stages_unfilt_cr     = h1->sl_stages_unfilt_cr;
++    h->sl_stages_luma_stride   = h1->sl_stages_luma_stride;
++    h->sl_stages_chroma_stride = h1->sl_stages_chroma_stride;
++
+     h->enable_er       = h1->enable_er;
+     h->workaround_bugs = h1->workaround_bugs;
+     h->droppable       = h1->droppable;
+-- 
+2.39.5 (Apple Git-154)
+
