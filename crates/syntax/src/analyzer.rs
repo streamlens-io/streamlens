@@ -26,6 +26,9 @@ pub struct NalSummary {
 pub struct AuSummary {
     pub frame_type: FrameType,
     pub is_idr: bool,
+    /// Every picture before this one is output before it, whatever its POC:
+    /// POC restarts here (IDR, or H.264 MMCO 5).
+    pub restarts_poc: bool,
     /// Random access point: IDR, CRA/BLA (H.265) or recovery point SEI.
     pub is_keyframe: bool,
     /// Picture that may need the GOP before its keyframe (undecodable when

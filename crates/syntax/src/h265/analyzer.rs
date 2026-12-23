@@ -193,6 +193,7 @@ impl AuAnalyzer for H265Analyzer {
         Some(AuSummary {
             frame_type,
             is_idr,
+            restarts_poc: is_idr,
             is_keyframe: is_irap || recovery_point,
             is_rasl: nal_type.is_rasl(),
             poc,
