@@ -1,0 +1,262 @@
+From 341c74dbfbec302c25304ba746e58f88c5acc97e Mon Sep 17 00:00:00 2001
+From: Axel Tobieson <ax2070to-s@student.lu.se>
+Date: Wed, 23 Dec 2026 16:59:10 +0100
+Subject: [PATCH] Capture the H.264 stage planes of every 8-bit macroblock
+
+- h264_mb_template.c: capture in the complex decode path as well. It
+  handles interlaced video, PCM and QP 0, which were left at zero.
+- h264_mb.c: place the rows of field macroblocks like the frame does.
+- h264_mb.c: capture the prediction of intra 4x4 and 8x8 blocks before
+  the residual is added, instead of the reconstructed macroblock.
+---
+ libavcodec/h264_mb.c          | 71 +++++++++++++++++++++++++++++++++++
+ libavcodec/h264_mb_template.c | 66 +++++++-------------------------
+ libavcodec/h264dec.h          |  8 ++--
+ libavutil/sl_h264_analysis.h  |  3 +-
+ 4 files changed, 89 insertions(+), 59 deletions(-)
+
+diff --git a/libavcodec/h264_mb.c b/libavcodec/h264_mb.c
+index 4253d19..45f7a29 100644
+--- a/libavcodec/h264_mb.c
++++ b/libavcodec/h264_mb.c
+@@ -611,6 +611,55 @@ static av_always_inline void dctcoef_set(int16_t *mb, int high_bit_depth,
+         AV_WN16A(mb + index, value);
+ }
+ 
++/* Streamlens: where the current macroblock starts in a stage plane, which has
++ * the layout of the frame. The rows of a field macroblock alternate with those
++ * of the other field, as for dest_y in hl_decode_mb(). */
++static av_always_inline uint8_t *sl_stages_mb(const H264SliceContext *sl, uint8_t *plane,
++                                              int *stride, int mb_w, int mb_h)
++{
++    const int row = MB_FIELD(sl) ? (sl->mb_y & ~1) * mb_h + (sl->mb_y & 1)
++                                 : sl->mb_y * mb_h;
++    uint8_t *dst = plane + row * *stride + sl->mb_x * mb_w;
++
++    if (MB_FIELD(sl))
++        *stride *= 2;
++    return dst;
++}
++
++static av_always_inline void sl_stages_copy(uint8_t *dst, int dst_stride,
++                                            const uint8_t *src, int src_stride,
++                                            int w, int h)
++{
++    for (int y = 0; y < h; y++)
++        memcpy(dst + y * dst_stride, src + y * src_stride, w);
++}
++
++/* Streamlens: copies the current macroblock to the stage planes. The planes are
++ * only allocated for 8-bit video. src_y may be NULL. */
++static av_noinline void sl_stages_capture(const H264Context *h, const H264SliceContext *sl,
++                                          uint8_t *y, uint8_t *cb, uint8_t *cr,
++                                          const uint8_t *src_y, const uint8_t *src_cb,
++                                          const uint8_t *src_cr,
++                                          int linesize, int uvlinesize)
++{
++    const int block_h = 16 >> h->chroma_y_shift;
++    int stride = h->sl_stages_luma_stride;
++    int cb_stride = h->sl_stages_chroma_stride;
++    int cr_stride = h->sl_stages_chroma_stride;
++
++    y  = sl_stages_mb(sl, y, &stride, 16, 16);
++    cb = sl_stages_mb(sl, cb, &cb_stride, 8, block_h);
++    cr = sl_stages_mb(sl, cr, &cr_stride, 8, block_h);
++    if (src_y)
++        sl_stages_copy(y, stride, src_y, linesize, 16, 16);
++    sl_stages_copy(cb, cb_stride, src_cb, uvlinesize, 8, block_h);
++    sl_stages_copy(cr, cr_stride, src_cr, uvlinesize, 8, block_h);
++}
++
++/* Offset of 4x4 luma block i in a plane. */
++#define SL_BLOCK_OFFSET(i, stride) \
++    (((scan8[i] & 7) - 4) * 4 + ((scan8[i] >> 3) - 1) * 4 * (stride))
++
+ static av_always_inline void hl_decode_mb_predict_luma(const H264Context *h,
+                                                        H264SliceContext *sl,
+                                                        int mb_type, int simple,
+@@ -624,6 +673,11 @@ static av_always_inline void hl_decode_mb_predict_luma(const H264Context *h,
+     void (*idct_dc_add)(uint8_t *dst, int16_t *block, int stride);
+     int i;
+     int qscale = p == 0 ? sl->qscale : sl->chroma_qp[p - 1];
++    /* Streamlens: the residual of a block is added before the next block is
++     * predicted, so the prediction is captured in between. */
++    int sl_stride = h->sl_stages_luma_stride;
++    uint8_t *const sl_pred = p == 0 && h->sl_stages_pred_y
++        ? sl_stages_mb(sl, h->sl_stages_pred_y, &sl_stride, 16, 16) : NULL;
+     block_offset += 16 * p;
+     if (IS_INTRA4x4(mb_type)) {
+         if (IS_8x8DCT(mb_type)) {
+@@ -638,6 +692,12 @@ static av_always_inline void hl_decode_mb_predict_luma(const H264Context *h,
+                 uint8_t *const ptr = dest_y + block_offset[i];
+                 const int dir      = sl->intra4x4_pred_mode_cache[scan8[i]];
+                 if (transform_bypass && h->ps.sps->profile_idc == 244 && dir <= 1) {
++                    if (sl_pred) {
++                        h->hpc.pred8x8l[dir](ptr, (sl->topleft_samples_available << i) & 0x8000,
++                                             (sl->topright_samples_available << i) & 0x4000, linesize);
++                        sl_stages_copy(sl_pred + SL_BLOCK_OFFSET(i, sl_stride), sl_stride,
++                                       ptr, linesize, 8, 8);
++                    }
+                     if (h->x264_build < 151U) {
+                         h->hpc.pred8x8l_add[dir](ptr, sl->mb + (i * 16 + p * 256 << pixel_shift), linesize);
+                     } else
+@@ -648,6 +708,9 @@ static av_always_inline void hl_decode_mb_predict_luma(const H264Context *h,
+                     const int nnz = sl->non_zero_count_cache[scan8[i + p * 16]];
+                     h->hpc.pred8x8l[dir](ptr, (sl->topleft_samples_available << i) & 0x8000,
+                                          (sl->topright_samples_available << i) & 0x4000, linesize);
++                    if (sl_pred)
++                        sl_stages_copy(sl_pred + SL_BLOCK_OFFSET(i, sl_stride), sl_stride,
++                                       ptr, linesize, 8, 8);
+                     if (nnz) {
+                         if (nnz == 1 && dctcoef_get(sl->mb, pixel_shift, i * 16 + p * 256))
+                             idct_dc_add(ptr, sl->mb + (i * 16 + p * 256 << pixel_shift), linesize);
+@@ -669,6 +732,11 @@ static av_always_inline void hl_decode_mb_predict_luma(const H264Context *h,
+                 const int dir      = sl->intra4x4_pred_mode_cache[scan8[i]];
+ 
+                 if (transform_bypass && h->ps.sps->profile_idc == 244 && dir <= 1) {
++                    if (sl_pred) {
++                        h->hpc.pred4x4[dir](ptr, NULL, linesize);
++                        sl_stages_copy(sl_pred + SL_BLOCK_OFFSET(i, sl_stride), sl_stride,
++                                       ptr, linesize, 4, 4);
++                    }
+                     h->hpc.pred4x4_add[dir](ptr, sl->mb + (i * 16 + p * 256 << pixel_shift), linesize);
+                 } else {
+                     uint8_t *topright;
+@@ -691,6 +759,9 @@ static av_always_inline void hl_decode_mb_predict_luma(const H264Context *h,
+                         topright = NULL;
+ 
+                     h->hpc.pred4x4[dir](ptr, topright, linesize);
++                    if (sl_pred)
++                        sl_stages_copy(sl_pred + SL_BLOCK_OFFSET(i, sl_stride), sl_stride,
++                                       ptr, linesize, 4, 4);
+                     nnz = sl->non_zero_count_cache[scan8[i + p * 16]];
+                     if (nnz) {
+                         if (nnz == 1 && dctcoef_get(sl->mb, pixel_shift, i * 16 + p * 256))
+diff --git a/libavcodec/h264_mb_template.c b/libavcodec/h264_mb_template.c
+index 3ccd58b..f67fad8 100644
+--- a/libavcodec/h264_mb_template.c
++++ b/libavcodec/h264_mb_template.c
+@@ -187,32 +187,13 @@ static av_noinline void FUNC(hl_decode_mb)(const H264Context *h, H264SliceContex
+             }
+         }
+ 
+-/* Capture predicted plane (after intra pred / MC, before IDCT residual add).
+- * Only in the SIMPLE 8-bit path (MBAFF uses the complex path; high-bit-depth
+- * uses PIXEL_SHIFT != 0, also excluded).  Non-MBAFF progressive only. */
+-#if SIMPLE && BITS == 8
+-        if (h->sl_stages_pred_y && !MB_FIELD(sl)) {
+-            const int chroma_block_h = 16 >> h->chroma_y_shift;
+-            uint8_t *dst_y  = h->sl_stages_pred_y
+-                              + mb_y * (int)h->sl_stages_luma_stride   * 16
+-                              + mb_x * 16;
+-            uint8_t *dst_cb = h->sl_stages_pred_cb
+-                              + mb_y * (int)h->sl_stages_chroma_stride * chroma_block_h
+-                              + mb_x * 8;
+-            uint8_t *dst_cr = h->sl_stages_pred_cr
+-                              + mb_y * (int)h->sl_stages_chroma_stride * chroma_block_h
+-                              + mb_x * 8;
+-            for (int _r = 0; _r < 16; _r++)
+-                memcpy(dst_y  + _r * (int)h->sl_stages_luma_stride,
+-                       dest_y + _r * linesize, 16);
+-            for (int _r = 0; _r < chroma_block_h; _r++) {
+-                memcpy(dst_cb + _r * (int)h->sl_stages_chroma_stride,
+-                       dest_cb + _r * uvlinesize, 8);
+-                memcpy(dst_cr + _r * (int)h->sl_stages_chroma_stride,
+-                       dest_cr + _r * uvlinesize, 8);
+-            }
+-        }
+-#endif /* SIMPLE && BITS == 8 */
++        /* Streamlens: the prediction, before the residual is added. Intra 4x4
++         * and 8x8 luma is captured block by block in hl_decode_mb_predict_luma. */
++        if (h->sl_stages_pred_y)
++            sl_stages_capture(h, sl, h->sl_stages_pred_y, h->sl_stages_pred_cb,
++                              h->sl_stages_pred_cr,
++                              IS_INTRA4x4(mb_type) ? NULL : dest_y,
++                              dest_cb, dest_cr, linesize, uvlinesize);
+ 
+         hl_decode_mb_idct_luma(h, sl, mb_type, SIMPLE, transform_bypass,
+                                PIXEL_SHIFT, block_offset, linesize, dest_y, 0);
+@@ -271,34 +252,13 @@ static av_noinline void FUNC(hl_decode_mb)(const H264Context *h, H264SliceContex
+                                      sl->non_zero_count_cache);
+             }
+         }
+-
+-/* Capture unfiltered plane (reconstructed, before deblocking filter).
+- * Deblocking runs later per-row, so what is in dest_y/cb/cr here is the
+- * reconstructed but not-yet-deblocked sample. */
+-#if SIMPLE && BITS == 8
+-        if (h->sl_stages_unfilt_y && !MB_FIELD(sl)) {
+-            const int chroma_block_h = 16 >> h->chroma_y_shift;
+-            uint8_t *dst_y  = h->sl_stages_unfilt_y
+-                              + mb_y * (int)h->sl_stages_luma_stride   * 16
+-                              + mb_x * 16;
+-            uint8_t *dst_cb = h->sl_stages_unfilt_cb
+-                              + mb_y * (int)h->sl_stages_chroma_stride * chroma_block_h
+-                              + mb_x * 8;
+-            uint8_t *dst_cr = h->sl_stages_unfilt_cr
+-                              + mb_y * (int)h->sl_stages_chroma_stride * chroma_block_h
+-                              + mb_x * 8;
+-            for (int _r = 0; _r < 16; _r++)
+-                memcpy(dst_y  + _r * (int)h->sl_stages_luma_stride,
+-                       dest_y + _r * linesize, 16);
+-            for (int _r = 0; _r < chroma_block_h; _r++) {
+-                memcpy(dst_cb + _r * (int)h->sl_stages_chroma_stride,
+-                       dest_cb + _r * uvlinesize, 8);
+-                memcpy(dst_cr + _r * (int)h->sl_stages_chroma_stride,
+-                       dest_cr + _r * uvlinesize, 8);
+-            }
+-        }
+-#endif /* SIMPLE && BITS == 8 */
+     }
++
++    /* Streamlens: the reconstruction. Deblocking runs later, per row. */
++    if (h->sl_stages_unfilt_y)
++        sl_stages_capture(h, sl, h->sl_stages_unfilt_y, h->sl_stages_unfilt_cb,
++                          h->sl_stages_unfilt_cr, dest_y, dest_cb, dest_cr,
++                          linesize, uvlinesize);
+ }
+ 
+ #if !SIMPLE || BITS == 8
+diff --git a/libavcodec/h264dec.h b/libavcodec/h264dec.h
+index f8fbbfd..d680e14 100644
+--- a/libavcodec/h264dec.h
++++ b/libavcodec/h264dec.h
+@@ -601,8 +601,8 @@ typedef struct H264Context {
+ 
+     /**
+      * Pointers into the AV_FRAME_DATA_SL_H264_STAGES pixel planes.
+-     * Set by ff_h264_sl_stages_alloc(); NULL when export_sl_analysis is 0
+-     * or high-bit-depth / MBAFF.
++     * Set by ff_h264_sl_stages_alloc(); NULL when export_sl_stages is 0
++     * or for high bit depth.
+      */
+     uint8_t *sl_stages_pred_y;
+     uint8_t *sl_stages_pred_cb;
+@@ -718,8 +718,8 @@ int ff_h264_sl_analysis_alloc(H264Context *h, H264Picture *pic);
+  * Allocate the SL_H264_STAGES side data blob on pic->f and populate
+  * h->sl_stages_pred_y/cb/cr and h->sl_stages_unfilt_y/cb/cr.
+  * Must be called after ff_h264_sl_analysis_alloc (uses pic dimensions).
+- * Only attaches data for 8-bit progressive streams; for high-bit-depth
+- * or MBAFF the stage pointers are set to NULL and no side data is added.
++ * Only attaches data for 8-bit streams; for high-bit-depth
++ * the stage pointers are set to NULL and no side data is added.
+  */
+ int ff_h264_sl_stages_alloc(H264Context *h, H264Picture *pic);
+ 
+diff --git a/libavutil/sl_h264_analysis.h b/libavutil/sl_h264_analysis.h
+index c1a5755..837b161 100644
+--- a/libavutil/sl_h264_analysis.h
++++ b/libavutil/sl_h264_analysis.h
+@@ -156,8 +156,7 @@ typedef struct SLH264MBRecord {
+  * "unfiltered" — fully reconstructed pixels BEFORE the deblocking filter
+  *                (same as the final output for skip MBs).
+  *
+- * Only progressive (frame_mbs_only) 8-bit streams are captured.
+- * MBAFF: planes are allocated but samples are zero (not captured).
++ * PCM macroblocks have no prediction; "predicted" is zero there.
+  * High bit-depth: not captured (planes are absent / this side data is
+  * not attached).
+  */
+-- 
+2.39.5 (Apple Git-154)
+

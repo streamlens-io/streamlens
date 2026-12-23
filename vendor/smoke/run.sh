@@ -35,7 +35,7 @@ c++ -std=c++17 -O2 $de_cflags "$SMOKE/de265_internals_smoke.cc" $de_libs \
 cd "$SMOKE"
 echo "=== ffmpeg_h264_analysis"
 "$OUT/ffmpeg_h264_analysis"
-for f in h264_prog.264 h264_422.264; do
+for f in h264_prog.264 h264_422.264 h264_interlaced.264; do
   echo "=== ffmpeg_h264_thread_diff $f"
   "$OUT/ffmpeg_h264_thread_diff" "$VENDOR/../fixtures/$f"
 done

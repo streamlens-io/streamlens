@@ -1,0 +1,46 @@
+From 65167b2ddea247cd31a8b17c3db6beced72f36a2 Mon Sep 17 00:00:00 2001
+From: Axel Tobieson <ax2070to-s@student.lu.se>
+Date: Wed, 23 Dec 2026 17:00:25 +0100
+Subject: [PATCH] Export the H.264 intra 4x4 modes in raster order
+
+- h264_mb.c: the modes were stored in decoding order, but the header
+  promises raster order, and the reader relies on it.
+---
+ libavcodec/h264_mb.c         | 3 ++-
+ libavutil/sl_h264_analysis.h | 6 +++---
+ 2 files changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/libavcodec/h264_mb.c b/libavcodec/h264_mb.c
+index 45f7a29..c71cd27 100644
+--- a/libavcodec/h264_mb.c
++++ b/libavcodec/h264_mb.c
+@@ -911,7 +911,8 @@ void ff_h264_hl_decode_mb(const H264Context *h, H264SliceContext *sl)
+ 
+         if (IS_INTRA4x4(mb_type)) {
+             for (int i = 0; i < 16; i++)
+-                r->intra4x4_pred_modes[i] = sl->intra4x4_pred_mode_cache[scan8[i]];
++                r->intra4x4_pred_modes[SL_BLOCK_OFFSET(i, 4) / 4] =
++                    sl->intra4x4_pred_mode_cache[scan8[i]];
+         } else {
+             memset(r->intra4x4_pred_modes, 0x7F, 16);
+         }
+diff --git a/libavutil/sl_h264_analysis.h b/libavutil/sl_h264_analysis.h
+index 837b161..387753c 100644
+--- a/libavutil/sl_h264_analysis.h
++++ b/libavutil/sl_h264_analysis.h
+@@ -67,9 +67,9 @@ typedef struct SLH264AnalysisHeader {
+  *   Bit definitions match MB_TYPE_* in libavcodec/mpegutils.h.
+  *
+  * intra4x4_pred_modes:
+- *   Valid only when IS_INTRA4x4(mb_type).  16 entries in scan4 order
+- *   (FFmpeg's scan8[] indices 0..15, which map to the 4x4 luma blocks
+- *   in standard H.264 raster-within-MB order).
++ *   Valid only when IS_INTRA4x4(mb_type).  16 entries, one per 4x4 luma
++ *   block in raster order within the MB.  With transform_8x8, the four
++ *   entries of an 8x8 block are equal.
+  *   Values are FFmpeg internal intra4x4 mode codes:
+  *     0-8:  standard H.264 intra4x4 prediction modes
+  *     9:    LEFT_DC_PRED  (DC using left samples only; top unavailable)
+-- 
+2.39.5 (Apple Git-154)
+
