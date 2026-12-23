@@ -3,6 +3,7 @@
 //! [`streamlens_types::FrameAnalysis`].
 
 mod annexb;
+mod crop;
 pub mod decode;
 pub mod demux;
 pub mod ffi;

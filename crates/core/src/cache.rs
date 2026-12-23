@@ -125,6 +125,8 @@ mod tests {
                 codec: Codec::H264,
                 width: 0,
                 height: 0,
+                crop_x: 0,
+                crop_y: 0,
                 superblock_size: 16,
                 poc: 0,
                 superblocks: Vec::new(),

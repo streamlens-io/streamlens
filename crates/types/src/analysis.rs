@@ -204,10 +204,14 @@ pub struct FrameAnalysis {
     pub codec: Codec,
     pub width: u32,
     pub height: u32,
+    /// Position of this (cropped) picture in the coded one. The superblock
+    /// grid starts at the coded origin; all rects are in the cropped picture.
+    pub crop_x: u32,
+    pub crop_y: u32,
     /// 16 for AVC; CTU size (16/32/64) for HEVC.
     pub superblock_size: u32,
     pub poc: i32,
-    /// Row-major grid of superblocks.
+    /// Row-major grid of the superblocks that the cropped picture shows.
     pub superblocks: Vec<SuperBlock>,
     pub cus: Vec<CodingUnit>,
     pub pus: Vec<PredictionUnit>,
@@ -217,7 +221,7 @@ pub struct FrameAnalysis {
 
 impl FrameAnalysis {
     pub fn superblocks_per_row(&self) -> u32 {
-        self.width.div_ceil(self.superblock_size)
+        (self.crop_x % self.superblock_size + self.width).div_ceil(self.superblock_size)
     }
 
     pub fn cus_of(&self, sb: &SuperBlock) -> &[CodingUnit] {
@@ -234,8 +238,8 @@ impl FrameAnalysis {
 
     /// Superblock containing the given luma pixel.
     pub fn superblock_at(&self, x: u16, y: u16) -> Option<&SuperBlock> {
-        let row = y as u32 / self.superblock_size;
-        let col = x as u32 / self.superblock_size;
+        let row = (self.crop_y % self.superblock_size + y as u32) / self.superblock_size;
+        let col = (self.crop_x % self.superblock_size + x as u32) / self.superblock_size;
         self.superblocks
             .get((row * self.superblocks_per_row() + col) as usize)
     }

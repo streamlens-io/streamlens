@@ -46,6 +46,12 @@ $FF -f lavfi -i "$SRC" -c:v libx264 -bf 2 -g 25 \
 $FF -f lavfi -i "$SRC" -c:v libx264 -profile:v high -bf 2 -g 25 \
     -slices 2 -pix_fmt yuv420p h264_prog.264
 
+# The first pictures of h264_prog.264 with a crop on all sides, more than one
+# macroblock at the top
+$FF -i h264_prog.264 -frames:v 5 -c copy \
+    -bsf:v h264_metadata=crop_left=6:crop_right=10:crop_top=20:crop_bottom=4 \
+    h264_cropped_all_sides.264
+
 # H.264 with all partition sizes, several references and a cropped bottom
 # macroblock row; no weighted prediction, so the prediction can be rebuilt
 # from the motion vectors alone
@@ -61,6 +67,12 @@ $FF -f lavfi -i "$SRC" -c:v libx265 -x265-params "bframes=2:keyint=25:sao=1" \
 # decoded one
 $FF -f lavfi -i "$SRC" -frames:v 5 -c:v libx265 \
     -x265-params "bframes=2:no-deblock=1:sao=0" -pix_fmt yuv444p hevc_444.265
+
+# The first pictures of hevc_8bit.265 with a crop on all sides, more than one
+# CTU at the top
+$FF -i hevc_8bit.265 -frames:v 5 -c copy \
+    -bsf:v hevc_metadata=crop_left=6:crop_right=10:crop_top=68:crop_bottom=4 \
+    hevc_cropped_all_sides.265
 
 # HEVC 10-bit MKV
 $FF -f lavfi -i "$SRC" -c:v libx265 -x265-params "bframes=2:keyint=25" \

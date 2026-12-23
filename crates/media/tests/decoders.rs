@@ -2,7 +2,7 @@
 //! stage planes, and bit-exact pixels against the ffmpeg CLI.
 
 use streamlens_media::{open_decoder, Demuxer, Picture};
-use streamlens_types::analysis::Subsampling;
+use streamlens_types::analysis::{FrameAnalysis, Rect, Subsampling};
 
 fn fixture(name: &str) -> std::path::PathBuf {
     std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures")).join(name)
@@ -74,6 +74,88 @@ fn assert_every_tag_comes_back(name: &str) {
     let expected: Vec<u32> = (0..fed).collect();
     assert!(fed > 0, "{name}: no access units");
     assert_eq!(tags, expected, "{name}: each AU's tag exactly once");
+}
+
+/// The visible part of a block at `(left, top)` in a cropped picture.
+fn cropped(block: Rect, (left, top): (u16, u16), analysis: &FrameAnalysis) -> Rect {
+    let x = block.x.max(left) - left;
+    let y = block.y.max(top) - top;
+    Rect {
+        x,
+        y,
+        w: (block.x + block.w - left).min(analysis.width as u16) - x,
+        h: (block.y + block.h - top).min(analysis.height as u16) - y,
+    }
+}
+
+/// `name` is `original` with another cropping window: the pixels and blocks
+/// have to be the same ones, moved by the window's position.
+fn assert_blocks_follow_the_crop(name: &str, original: &str, offset: (u16, u16)) {
+    let pictures = decode_all(name, true);
+    let originals = decode_all(original, true);
+    assert_eq!(pictures.len(), 5, "{name}");
+    for picture in &pictures {
+        let full = originals.iter().find(|p| p.tag == picture.tag).unwrap();
+        let planes = |p: &Picture| {
+            let stages = &p.analysis.stages;
+            [
+                p.image.clone(),
+                stages.predicted.clone().unwrap(),
+                stages.unfiltered.clone().unwrap(),
+            ]
+        };
+        let (planes, full_planes) = (planes(picture), planes(full));
+        let (a, f) = (&picture.analysis, &full.analysis);
+        for y in 0..a.height as u16 {
+            for x in 0..a.width as u16 {
+                let (fx, fy) = (x + offset.0, y + offset.1);
+                let at = y as usize * a.width as usize + x as usize;
+                let full_at = fy as usize * f.width as usize + fx as usize;
+                for (plane, full_plane) in planes.iter().zip(&full_planes) {
+                    assert_eq!(
+                        plane.planes[0][at], full_plane.planes[0][full_at],
+                        "{name}: luma at ({x}, {y})"
+                    );
+                }
+
+                let sb = a.superblock_at(x, y).expect("superblock");
+                let full_sb = f.superblock_at(fx, fy).unwrap();
+                assert_eq!(sb.rect, cropped(full_sb.rect, offset, a), "{name}");
+                let cu = a.cu_at(x, y).expect("coding unit");
+                let full_cu = f.cu_at(fx, fy).unwrap();
+                assert_eq!(cu.rect, cropped(full_cu.rect, offset, a), "{name}");
+                assert_eq!((cu.pred, cu.qp), (full_cu.pred, full_cu.qp), "{name}");
+
+                let pu = a.pus_of(cu).iter().find(|b| b.rect.contains(x, y));
+                let full_pu = f.pus_of(full_cu).iter().find(|b| b.rect.contains(fx, fy));
+                assert_eq!(
+                    pu.map(|b| (b.rect, b.inter.as_ref().map(|i| i.mv))),
+                    full_pu.map(|b| {
+                        let mv = b.inter.as_ref().map(|i| i.mv);
+                        (cropped(b.rect, offset, a), mv)
+                    }),
+                    "{name}: prediction unit at ({x}, {y})"
+                );
+                let tu = a.tus_of(cu).iter().find(|b| b.rect.contains(x, y));
+                let full_tu = f.tus_of(full_cu).iter().find(|b| b.rect.contains(fx, fy));
+                assert_eq!(
+                    tu.map(|b| (b.rect, b.cbf_luma)),
+                    full_tu.map(|b| (cropped(b.rect, offset, a), b.cbf_luma)),
+                    "{name}: transform unit at ({x}, {y})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn h264_blocks_follow_the_crop() {
+    assert_blocks_follow_the_crop("h264_cropped_all_sides.264", "h264_prog.264", (6, 20));
+}
+
+#[test]
+fn h265_blocks_follow_the_crop() {
+    assert_blocks_follow_the_crop("hevc_cropped_all_sides.265", "hevc_8bit.265", (6, 68));
 }
 
 // ─── H.265 tests ──────────────────────────────────────────────────────────────
