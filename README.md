@@ -3,7 +3,8 @@
 
 <sub>Clip: [Big Buck Bunny](https://peach.blender.org), © Blender Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).</sub>
 
-StreamLens is an H.264/H.265 bitstream analyzer that lets you inspect how video is encoded. It offers per-frame size and type analysis, overlays for blocks such as QP, prediction modes, motion vectors, partitions, and bit allocation, reconstruction views for predicted, unfiltered, and residual data, and exact header trees — all with smooth playback. It opens local files, HTTP(S) URLs and HLS playlists.
+StreamLens is an H.264/H.265 bitstream analyzer. It shows frame sizes and types, per-block overlays (QP, prediction modes, motion vectors, partitioning, bit allocation), and the prediction, residual, and predeblocking pictures. Every header is available as a full syntax tree. 
+Opens local files, HTTP(S) URLs, and HLS playlists.
 
 Built in Rust. FFmpeg's libavformat handles demuxing; patched FFmpeg (H.264)
 and libde265 (H.265) decoders, statically linked, expose the per-block
