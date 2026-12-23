@@ -138,7 +138,7 @@ unsafe fn extract_picture(img: *const de265_image) -> Result<Picture, Error> {
     }
 
     let poc = de265_internals_get_image_poc(img);
-    let analysis = build_analysis(img, width, height, poc);
+    let analysis = build_analysis(img, width, height, subsampling, poc);
     Ok(Picture {
         tag,
         image,
@@ -158,11 +158,6 @@ fn enable_internals_params(ctx: *mut de265_decoder_context, stages: bool) {
         );
         de265_internals_set_parameter_bool(
             ctx,
-            de265_internals_param_DE265_INTERNALS_DECODER_PARAM_SAVE_RESIDUAL,
-            1,
-        );
-        de265_internals_set_parameter_bool(
-            ctx,
             de265_internals_param_DE265_INTERNALS_DECODER_PARAM_SAVE_UNFILTERED,
             1,
         );
@@ -176,6 +171,7 @@ unsafe fn read_internals_plane_8bit(
     signal: de265_internals_param,
     width: u32,
     height: u32,
+    subsampling: Subsampling,
 ) -> Option<PlanarImage> {
     let mut stride0 = 0i32;
     let ptr0 = de265_internals_get_image_plane(img, signal, 0, &mut stride0);
@@ -206,12 +202,6 @@ unsafe fn read_internals_plane_8bit(
         planes.push(copy_plane(ptr2, stride2, cw, ch));
     }
 
-    let subsampling = if planes.len() == 3 {
-        streamlens_types::analysis::Subsampling::Cs420
-    } else {
-        streamlens_types::analysis::Subsampling::Cs400
-    };
-
     Some(PlanarImage {
         width,
         height,
@@ -221,76 +211,35 @@ unsafe fn read_internals_plane_8bit(
     })
 }
 
-/// Read the residual internals plane (stored with +128 bias for 8-bit) into a `SignedImage`.
-/// The bias is reversed here: i16 = u8 - 128.
-unsafe fn read_internals_residual_8bit(
-    img: *const de265_image,
-    width: u32,
-    height: u32,
-) -> Option<SignedImage> {
-    let mut stride0 = 0i32;
-    let ptr0 = de265_internals_get_image_plane(
-        img,
-        de265_internals_param_DE265_INTERNALS_DECODER_PARAM_SAVE_RESIDUAL,
-        0,
-        &mut stride0,
-    );
-    if ptr0.is_null() {
-        return None;
+/// Residual = unfiltered − predicted, per sample. libde265 can store the
+/// residual itself, but only clamped to 8 bits.
+fn residual(unfiltered: &PlanarImage, predicted: &PlanarImage) -> SignedImage {
+    SignedImage {
+        width: unfiltered.width,
+        height: unfiltered.height,
+        subsampling: unfiltered.subsampling,
+        planes: unfiltered
+            .planes
+            .iter()
+            .zip(&predicted.planes)
+            .map(|(u, p)| {
+                u.iter()
+                    .zip(p)
+                    .map(|(&u, &p)| u as i16 - p as i16)
+                    .collect()
+            })
+            .collect(),
     }
-
-    let cw = de265_get_image_width(img, 1) as u32;
-    let ch = de265_get_image_height(img, 1) as u32;
-    let mut stride1 = 0i32;
-    let mut stride2 = 0i32;
-    let ptr1 = de265_internals_get_image_plane(
-        img,
-        de265_internals_param_DE265_INTERNALS_DECODER_PARAM_SAVE_RESIDUAL,
-        1,
-        &mut stride1,
-    );
-    let ptr2 = de265_internals_get_image_plane(
-        img,
-        de265_internals_param_DE265_INTERNALS_DECODER_PARAM_SAVE_RESIDUAL,
-        2,
-        &mut stride2,
-    );
-
-    let unbias_plane = |p: *const u8, stride: i32, w: u32, h: u32| -> Vec<i16> {
-        let mut out = Vec::with_capacity((w * h) as usize);
-        for row in 0..h as usize {
-            let row_ptr = p.add(row * stride as usize);
-            for col in 0..w as usize {
-                let biased = *row_ptr.add(col) as i16;
-                out.push(biased - 128);
-            }
-        }
-        out
-    };
-
-    let luma = unbias_plane(ptr0, stride0, width, height);
-    let mut planes = vec![luma];
-    if !ptr1.is_null() && !ptr2.is_null() {
-        planes.push(unbias_plane(ptr1, stride1, cw, ch));
-        planes.push(unbias_plane(ptr2, stride2, cw, ch));
-    }
-
-    let subsampling = if planes.len() == 3 {
-        streamlens_types::analysis::Subsampling::Cs420
-    } else {
-        streamlens_types::analysis::Subsampling::Cs400
-    };
-
-    Some(SignedImage {
-        width,
-        height,
-        subsampling,
-        planes,
-    })
 }
 
 /// Build a `FrameAnalysis` from the libde265 internals API for one picture.
-fn build_analysis(img: *const de265_image, width: u32, height: u32, poc: i32) -> FrameAnalysis {
+fn build_analysis(
+    img: *const de265_image,
+    width: u32,
+    height: u32,
+    subsampling: Subsampling,
+    poc: i32,
+) -> FrameAnalysis {
     // --- CTB grid ---
     let (ctb_w, ctb_h, ctb_log2) = unsafe {
         let mut w = 0i32;
@@ -418,6 +367,7 @@ fn build_analysis(img: *const de265_image, width: u32, height: u32, poc: i32) ->
                 de265_internals_param_DE265_INTERNALS_DECODER_PARAM_SAVE_PREDICTION,
                 width,
                 height,
+                subsampling,
             )
         };
         let unfiltered = unsafe {
@@ -426,10 +376,13 @@ fn build_analysis(img: *const de265_image, width: u32, height: u32, poc: i32) ->
                 de265_internals_param_DE265_INTERNALS_DECODER_PARAM_SAVE_UNFILTERED,
                 width,
                 height,
+                subsampling,
             )
         };
-        // Residual is stored with +128 bias; unbias to i16 here.
-        let residual = unsafe { read_internals_residual_8bit(img, width, height) };
+        let residual = unfiltered
+            .as_ref()
+            .zip(predicted.as_ref())
+            .map(|(u, p)| residual(u, p));
         StagePlanes {
             predicted,
             unfiltered,

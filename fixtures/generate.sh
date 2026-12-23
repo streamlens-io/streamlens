@@ -44,6 +44,11 @@ $FF -f lavfi -i "testsrc2=size=320x180:rate=25:duration=1" -c:v libx264 \
 $FF -f lavfi -i "$SRC" -c:v libx265 -x265-params "bframes=2:keyint=25:sao=1" \
     -pix_fmt yuv420p -tag:v hvc1 hevc_8bit.mp4
 
+# HEVC 4:4:4 without in-loop filters: the unfiltered picture equals the
+# decoded one
+$FF -f lavfi -i "$SRC" -frames:v 5 -c:v libx265 \
+    -x265-params "bframes=2:no-deblock=1:sao=0" -pix_fmt yuv444p hevc_444.265
+
 # HEVC 10-bit MKV
 $FF -f lavfi -i "$SRC" -c:v libx265 -x265-params "bframes=2:keyint=25" \
     -pix_fmt yuv420p10le hevc_10bit.mkv

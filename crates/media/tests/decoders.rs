@@ -2,6 +2,7 @@
 //! stage planes, and bit-exact pixels against the ffmpeg CLI.
 
 use streamlens_media::{open_decoder, Demuxer, Picture};
+use streamlens_types::analysis::Subsampling;
 
 fn fixture(name: &str) -> std::path::PathBuf {
     std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures")).join(name)
@@ -523,10 +524,6 @@ fn h265_predicted_plus_residual_is_unfiltered() {
         for plane in 0..3 {
             let width = predicted.plane_dims(plane).0 as usize;
             for (i, &r) in residual.planes[plane].iter().enumerate() {
-                // The decoder stores the residual clamped to 8 bits.
-                if r == -128 || r == 127 {
-                    continue;
-                }
                 assert_eq!(
                     predicted.planes[plane][i] as i16 + r,
                     unfiltered.planes[plane][i] as i16,
@@ -536,6 +533,30 @@ fn h265_predicted_plus_residual_is_unfiltered() {
                 );
             }
         }
+    }
+}
+
+/// The stream has no in-loop filters, so the unfiltered picture is the
+/// decoded one.
+#[test]
+fn h265_stages_have_the_chroma_format_of_the_picture() {
+    let pictures = decode_all("hevc_444.265", true);
+    assert_eq!(pictures.len(), 5);
+    for picture in &pictures {
+        let image = &picture.image;
+        assert_eq!(image.subsampling, Subsampling::Cs444);
+        let stages = &picture.analysis.stages;
+        assert_eq!(
+            stages.predicted.as_ref().unwrap().subsampling,
+            image.subsampling
+        );
+        assert_eq!(
+            stages.residual.as_ref().unwrap().subsampling,
+            image.subsampling
+        );
+        let unfiltered = stages.unfiltered.as_ref().unwrap();
+        assert_eq!(unfiltered.subsampling, image.subsampling);
+        assert!(unfiltered.planes == image.planes, "unfiltered != decoded");
     }
 }
 
