@@ -473,6 +473,7 @@ fn build_analysis(
         crop_x: window.x,
         crop_y: window.y,
         superblock_size: ctb_size,
+        cu_bits_estimated: true,
         poc,
         superblocks,
         cus: cus_arena,

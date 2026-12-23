@@ -1,8 +1,11 @@
 //! Window chrome around the panes: toolbar, chart strip with legend and
 //! time ruler, status bar.
 
+use std::sync::Arc;
+
 use iced::widget::{button, canvas, container, row, shader, text};
 use iced::{Element, Fill, Theme};
+use streamlens_core::DecodedFrame;
 use streamlens_types::FrameType;
 
 use crate::theme;
@@ -203,6 +206,15 @@ impl App {
             r = r.push(text(name).size(11).color(theme::DIM));
         }
         r = r.push(text("· bar height = frame size").size(11).color(theme::DIM));
+        let shows_block_bits = self.overlays.sizes || self.bits_split;
+        let estimated = |f: &Arc<DecodedFrame>| f.analysis.cu_bits_estimated;
+        if shows_block_bits && self.frame.as_ref().is_some_and(estimated) {
+            r = r.push(
+                text("· block bits are estimates: each CTU's bits, shared by area")
+                    .size(11)
+                    .color(theme::DIM),
+            );
+        }
         r = r.push(iced::widget::space::horizontal());
         if let Some(index) = &self.index {
             let disp = index.frames[self.current as usize].display_index;

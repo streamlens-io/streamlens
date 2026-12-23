@@ -288,7 +288,14 @@ pub fn block_view<'a>(
     ));
     col = col.push(theme::kv("QP", cu.qp.to_string()));
     if let Some(bits) = cu.bits {
-        col = col.push(theme::kv("Bits", bits.total.to_string()));
+        col = col.push(theme::kv(
+            "Bits",
+            if a.cu_bits_estimated {
+                format!("~{} ({unit} share by area)", bits.total)
+            } else {
+                bits.total.to_string()
+            },
+        ));
     }
 
     for (i, pu) in a.pus_of(cu).iter().enumerate() {

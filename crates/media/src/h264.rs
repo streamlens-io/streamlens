@@ -344,6 +344,7 @@ unsafe fn build_analysis_from_avframe(
         crop_x: window.x,
         crop_y: window.y,
         superblock_size: 16,
+        cu_bits_estimated: false,
         poc,
         superblocks,
         cus,
