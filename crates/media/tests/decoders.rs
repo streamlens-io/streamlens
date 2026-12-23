@@ -402,6 +402,30 @@ fn h264_stages_frame0_unfiltered_vs_final_differ() {
     );
 }
 
+/// The coded size is 320x240, the cropped output 318x238.
+#[test]
+fn h264_stages_are_cropped_like_the_picture() {
+    let pictures = decode_all("h264_cropped.264", true);
+    assert_eq!(pictures.len(), 5);
+    for picture in &pictures {
+        let image = &picture.image;
+        assert_eq!((image.width, image.height), (318, 238));
+        let stages = &picture.analysis.stages;
+        let predicted = stages.predicted.as_ref().unwrap();
+        let residual = stages.residual.as_ref().unwrap();
+        assert_eq!((predicted.width, predicted.height), (318, 238));
+        assert_eq!((residual.width, residual.height), (318, 238));
+        for plane in 0..3 {
+            assert_eq!(predicted.planes[plane].len(), image.planes[plane].len());
+            assert_eq!(residual.planes[plane].len(), image.planes[plane].len());
+        }
+        // The stream has no deblocking, so the samples must match as well.
+        let unfiltered = stages.unfiltered.as_ref().unwrap();
+        assert_eq!((unfiltered.width, unfiltered.height), (318, 238));
+        assert!(unfiltered.planes == image.planes, "unfiltered != decoded");
+    }
+}
+
 #[test]
 fn h264_stages_residual_nonzero() {
     let pictures = decode_all("h264_prog.264", true);

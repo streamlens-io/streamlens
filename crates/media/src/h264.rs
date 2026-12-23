@@ -345,7 +345,7 @@ unsafe fn build_analysis_from_avframe(
         }
     }
 
-    let stages = parse_stages_from_avframe(avframe);
+    let stages = parse_stages_from_avframe(avframe, width, height);
 
     FrameAnalysis {
         codec: Codec::H264,
@@ -362,8 +362,14 @@ unsafe fn build_analysis_from_avframe(
 }
 
 /// Parse AV_FRAME_DATA_SL_H264_STAGES into a `StagePlanes`, computing
-/// residual = unfiltered − predicted per sample as i16.
-unsafe fn parse_stages_from_avframe(avframe: *const AVFrame) -> StagePlanes {
+/// residual = unfiltered − predicted per sample as i16. The side data covers
+/// whole macroblocks; the planes are cropped to the `width`×`height` of the
+/// decoded picture so that the two can be compared.
+unsafe fn parse_stages_from_avframe(
+    avframe: *const AVFrame,
+    width: u32,
+    height: u32,
+) -> StagePlanes {
     use streamlens_types::analysis::Subsampling;
 
     let sd = av_frame_get_side_data(avframe, AVFrameSideDataType_AV_FRAME_DATA_SL_H264_STAGES);
@@ -379,14 +385,14 @@ unsafe fn parse_stages_from_avframe(avframe: *const AVFrame) -> StagePlanes {
     }
 
     let hdr = &*(blob as *const SLH264StagesHeader);
-    let w = hdr.width;
-    let h = hdr.height;
+    let w = width.min(hdr.width);
+    let h = height.min(hdr.height);
     let ls = hdr.luma_stride as usize;
     let cs = hdr.chroma_stride as usize;
     let ch = hdr.chroma_height as usize;
 
     // Validate that all planes fit within the blob.
-    let luma_bytes = ls * h as usize;
+    let luma_bytes = ls * hdr.height as usize;
     let chroma_bytes = cs * ch;
     let required = hdr_size + 2 * (luma_bytes + 2 * chroma_bytes);
     if blob_size < required {
@@ -395,7 +401,8 @@ unsafe fn parse_stages_from_avframe(avframe: *const AVFrame) -> StagePlanes {
 
     // Copy planes, stripping strides to produce tightly-packed rows.
     let luma_w = w as usize;
-    let chroma_w = hdr.chroma_stride as usize; // == (w+1)/2 == tight chroma width
+    let chroma_w = w.div_ceil(2) as usize;
+    let chroma_h = h.div_ceil(2) as usize;
 
     let copy_plane = |off: u32, src_stride: usize, rows: usize, cols: usize| -> Vec<u8> {
         let src = std::slice::from_raw_parts(blob.add(off as usize), src_stride * rows);
@@ -407,11 +414,11 @@ unsafe fn parse_stages_from_avframe(avframe: *const AVFrame) -> StagePlanes {
     };
 
     let pred_y = copy_plane(hdr.off_pred_y, ls, h as usize, luma_w);
-    let pred_cb = copy_plane(hdr.off_pred_cb, cs, ch, chroma_w);
-    let pred_cr = copy_plane(hdr.off_pred_cr, cs, ch, chroma_w);
+    let pred_cb = copy_plane(hdr.off_pred_cb, cs, chroma_h, chroma_w);
+    let pred_cr = copy_plane(hdr.off_pred_cr, cs, chroma_h, chroma_w);
     let unfilt_y = copy_plane(hdr.off_unfilt_y, ls, h as usize, luma_w);
-    let unfilt_cb = copy_plane(hdr.off_unfilt_cb, cs, ch, chroma_w);
-    let unfilt_cr = copy_plane(hdr.off_unfilt_cr, cs, ch, chroma_w);
+    let unfilt_cb = copy_plane(hdr.off_unfilt_cb, cs, chroma_h, chroma_w);
+    let unfilt_cr = copy_plane(hdr.off_unfilt_cr, cs, chroma_h, chroma_w);
 
     let predicted = PlanarImage {
         width: w,
