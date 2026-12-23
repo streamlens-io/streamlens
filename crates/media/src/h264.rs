@@ -546,36 +546,37 @@ fn push_mb_pus(
 
 fn push_intra_pus(rec: &SLH264MBRecord, mb_rect: Rect, mbt: u32, out: &mut Vec<PredictionUnit>) {
     if mbt & MB_TYPE_INTRA4X4 != 0 {
-        // 16 4x4 PUs; intra4x4_pred_modes[16] in scan4/scan8 order (raster within MB
-        // per sl_h264_analysis.h).
-        for i in 0..16usize {
-            let blk_col = (i % 4) as u16;
-            let blk_row = (i / 4) as u16;
-            let raw_mode = rec.intra4x4_pred_modes[i];
-            // Map FFmpeg internal DC variants to standard DC (mode 2).
-            let luma_mode = if raw_mode == FFMPEG_LEFT_DC_PRED
-                || raw_mode == FFMPEG_TOP_DC_PRED
-                || raw_mode == FFMPEG_DC_128_PRED
-            {
-                2u8
-            } else if raw_mode >= 0 {
-                raw_mode as u8
-            } else {
-                0u8
-            };
-            out.push(PredictionUnit {
-                rect: Rect {
-                    x: mb_rect.x + blk_col * 4,
-                    y: mb_rect.y + blk_row * 4,
-                    w: 4,
-                    h: 4,
-                },
-                intra: Some(IntraInfo {
-                    luma_mode,
-                    chroma_mode: map_chroma_mode(rec.chroma_pred_mode),
-                }),
-                inter: None,
-            });
+        // Intra_4x4 or, with the 8x8 transform, Intra_8x8. The modes are per
+        // 4x4 block. Blocks fully outside the cropping window are dropped.
+        let size = if rec.transform_8x8 != 0 { 8 } else { 4 };
+        for y in (0..mb_rect.h).step_by(size) {
+            for x in (0..mb_rect.w).step_by(size) {
+                let raw_mode = rec.intra4x4_pred_modes[(y / 4 * 4 + x / 4) as usize];
+                // Map FFmpeg internal DC variants to standard DC (mode 2).
+                let luma_mode = if raw_mode == FFMPEG_LEFT_DC_PRED
+                    || raw_mode == FFMPEG_TOP_DC_PRED
+                    || raw_mode == FFMPEG_DC_128_PRED
+                {
+                    2u8
+                } else if raw_mode >= 0 {
+                    raw_mode as u8
+                } else {
+                    0u8
+                };
+                out.push(PredictionUnit {
+                    rect: Rect {
+                        x: mb_rect.x + x,
+                        y: mb_rect.y + y,
+                        w: (size as u16).min(mb_rect.w - x),
+                        h: (size as u16).min(mb_rect.h - y),
+                    },
+                    intra: Some(IntraInfo {
+                        luma_mode,
+                        chroma_mode: map_chroma_mode(rec.chroma_pred_mode),
+                    }),
+                    inter: None,
+                });
+            }
         }
     } else if mbt & MB_TYPE_INTRA16X16 != 0 {
         out.push(PredictionUnit {

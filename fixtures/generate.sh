@@ -14,6 +14,11 @@ $FF -f lavfi -i "$SRC" -c:v libx264 -profile:v high -bf 2 -g 25 \
 $FF -f lavfi -i "$SRC" -c:v libx264 -flags +ilme+ildct -x264-params "tff=1" \
     -pix_fmt yuv420p h264_interlaced.264
 
+# H.264 with field and frame macroblocks (MBAFF) and some at QP 0, no
+# deblocking: the unfiltered picture equals the decoded one
+$FF -f lavfi -i "$SRC" -frames:v 5 -c:v libx264 -crf 12 -bf 2 -flags +ilme+ildct \
+    -x264-params "tff=1:no-deblock=1" -pix_fmt yuv420p h264_mbaff.264
+
 # H.264 with a cropped right and bottom edge; without deblocking the
 # unfiltered picture equals the decoded one
 $FF -f lavfi -i "testsrc2=size=318x238:rate=25" -frames:v 5 -c:v libx264 \

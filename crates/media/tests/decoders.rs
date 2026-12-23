@@ -426,6 +426,62 @@ fn h264_stages_are_cropped_like_the_picture() {
     }
 }
 
+/// Field macroblocks and QP 0 take another path through the decoder. The
+/// stream has no deblocking, so the unfiltered picture is the decoded one.
+#[test]
+fn h264_unfiltered_covers_every_macroblock() {
+    let pictures = decode_all("h264_mbaff.264", true);
+    assert_eq!(pictures.len(), 5);
+    assert!(pictures
+        .iter()
+        .any(|p| p.analysis.cus.iter().any(|cu| cu.qp == 0)));
+    for (n, picture) in pictures.iter().enumerate() {
+        let unfiltered = picture.analysis.stages.unfiltered.as_ref().unwrap();
+        assert!(unfiltered.planes == picture.image.planes, "picture {n}");
+    }
+}
+
+/// Vertical prediction (mode 0) repeats the row above the block, horizontal
+/// prediction (mode 1) the column to the left of it (H.264 8.3.1.2). Intra 8x8
+/// filters that row or column first (8.3.2.2.1).
+#[test]
+fn h264_predicted_intra_blocks_follow_their_mode() {
+    let mut checked = [[0; 2]; 2];
+    for picture in decode_all("h264_prog.264", true) {
+        let analysis = &picture.analysis;
+        let width = analysis.width as usize;
+        let predicted = &analysis.stages.predicted.as_ref().unwrap().planes[0];
+        let unfiltered = &analysis.stages.unfiltered.as_ref().unwrap().planes[0];
+        for pu in &analysis.pus {
+            let size = pu.rect.w as usize;
+            let Some(intra) = pu.intra.filter(|i| i.luma_mode < 2 && size < 16) else {
+                continue;
+            };
+            let at = pu.rect.y as usize * width + pu.rect.x as usize;
+            for y in 0..size {
+                for x in 0..size {
+                    let expected = match (size, intra.luma_mode) {
+                        (4, 0) => unfiltered[at - width + x],
+                        (4, _) => unfiltered[at + y * width - 1],
+                        (_, 0) => predicted[at + x],
+                        _ => predicted[at + y * width],
+                    };
+                    assert_eq!(
+                        predicted[at + y * width + x],
+                        expected,
+                        "picture {} block {:?} mode {}",
+                        picture.tag,
+                        pu.rect,
+                        intra.luma_mode
+                    );
+                }
+            }
+            checked[size / 8][intra.luma_mode as usize] += 1;
+        }
+    }
+    assert!(checked.iter().flatten().all(|&n| n > 100), "{checked:?}");
+}
+
 #[test]
 fn h264_stages_residual_nonzero() {
     let pictures = decode_all("h264_prog.264", true);
