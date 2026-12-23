@@ -1,14 +1,16 @@
 /*
  * Streamlens differential thread smoke test: threads=1 vs threads=4 (FF_THREAD_FRAME).
  *
- * Decodes fixtures/h264_prog.264 twice:
+ * Decodes the H.264 file given as argument twice:
  *   - pass 0: thread_count=1, thread_type=FF_THREAD_FRAME, export_sl_analysis=1, export_sl_stages=1
  *   - pass 1: thread_count=4, thread_type=FF_THREAD_FRAME, export_sl_analysis=1, export_sl_stages=1
  *
- * For each frame (all 75), compares:
+ * For each frame, compares:
  *   - pixel planes (Y, Cb, Cr): byte-exact
  *   - AV_FRAME_DATA_SL_H264_ANALYSIS blob: byte-exact
  *   - AV_FRAME_DATA_SL_H264_STAGES blob: byte-exact
+ *
+ * Also checks that the chroma stage planes are as high as the chroma planes.
  *
  * Exits nonzero on any mismatch.
  */
@@ -23,9 +25,9 @@
 #include <libavutil/frame.h>
 #include <libavutil/opt.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/pixdesc.h>
 #include <libavutil/sl_h264_analysis.h>
 
-#define FIXTURE_PATH "../../fixtures/h264_prog.264"
 #define MAX_FRAMES 512
 
 static void die(const char *msg, int ret)
@@ -81,7 +83,7 @@ static void copy_side_data(uint8_t **dst, size_t *sz,
     *sz = sd->size;
 }
 
-static FrameCapture *decode_all(int nthreads, int *nframes_out)
+static FrameCapture *decode_all(const char *path, int nthreads, int *nframes_out)
 {
     AVFormatContext *fmt = NULL;
     AVCodecContext  *dec = NULL;
@@ -91,7 +93,7 @@ static FrameCapture *decode_all(int nthreads, int *nframes_out)
     int video_stream = -1;
     int ret;
 
-    ret = avformat_open_input(&fmt, FIXTURE_PATH, NULL, NULL);
+    ret = avformat_open_input(&fmt, path, NULL, NULL);
     if (ret < 0) die("avformat_open_input", ret);
     ret = avformat_find_stream_info(fmt, NULL);
     if (ret < 0) die("avformat_find_stream_info", ret);
@@ -158,8 +160,11 @@ static FrameCapture *decode_all(int nthreads, int *nframes_out)
             fc->frame_num = nf - 1;
 
             /* Pixel planes */
-            int cw = (frm->width  + 1) / 2;
-            int ch = (frm->height + 1) / 2;
+            int shift_w, shift_h;
+            ret = av_pix_fmt_get_chroma_sub_sample(frm->format, &shift_w, &shift_h);
+            if (ret < 0) die("av_pix_fmt_get_chroma_sub_sample", ret);
+            int cw = AV_CEIL_RSHIFT(frm->width,  shift_w);
+            int ch = AV_CEIL_RSHIFT(frm->height, shift_h);
             copy_plane(&fc->pixels[0], &fc->pixel_w[0], &fc->pixel_h[0],
                        frm->data[0], frm->linesize[0], frm->width, frm->height);
             copy_plane(&fc->pixels[1], &fc->pixel_w[1], &fc->pixel_h[1],
@@ -171,6 +176,12 @@ static FrameCapture *decode_all(int nthreads, int *nframes_out)
                            AV_FRAME_DATA_SL_H264_ANALYSIS, frm);
             copy_side_data(&fc->stages,   &fc->stages_size,
                            AV_FRAME_DATA_SL_H264_STAGES,   frm);
+            const SLH264StagesHeader *hdr = (const SLH264StagesHeader *)fc->stages;
+            if (hdr && hdr->chroma_height < (uint32_t)ch) {
+                fprintf(stderr, "frame %d: chroma stage planes have %u rows, the picture has %d\n",
+                        nf - 1, hdr->chroma_height, ch);
+                exit(1);
+            }
 
             av_frame_unref(frm);
         }
@@ -187,16 +198,18 @@ static FrameCapture *decode_all(int nthreads, int *nframes_out)
     return caps;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc != 2) { fprintf(stderr, "usage: %s <file>\n", argv[0]); return 1; }
+
     printf("Decoding with threads=1 ...\n");
     int nf1;
-    FrameCapture *caps1 = decode_all(1, &nf1);
+    FrameCapture *caps1 = decode_all(argv[1], 1, &nf1);
     printf("  decoded %d frames\n", nf1);
 
     printf("Decoding with threads=4 (FF_THREAD_FRAME) ...\n");
     int nf4;
-    FrameCapture *caps4 = decode_all(4, &nf4);
+    FrameCapture *caps4 = decode_all(argv[1], 4, &nf4);
     printf("  decoded %d frames\n", nf4);
 
     if (nf1 != nf4) {

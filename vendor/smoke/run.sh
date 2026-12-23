@@ -31,11 +31,13 @@ done
 c++ -std=c++17 -O2 $de_cflags "$SMOKE/de265_internals_smoke.cc" $de_libs \
   -o "$OUT/de265_internals_smoke"
 
-# The FFmpeg tests open ../../fixtures relative to the working directory.
+# ffmpeg_h264_analysis opens ../../fixtures relative to the working directory.
 cd "$SMOKE"
-for t in ffmpeg_h264_analysis ffmpeg_h264_thread_diff; do
-  echo "=== $t"
-  "$OUT/$t"
+echo "=== ffmpeg_h264_analysis"
+"$OUT/ffmpeg_h264_analysis"
+for f in h264_prog.264 h264_422.264; do
+  echo "=== ffmpeg_h264_thread_diff $f"
+  "$OUT/ffmpeg_h264_thread_diff" "$VENDOR/../fixtures/$f"
 done
 echo "=== de265_internals_smoke"
 "$OUT/de265_internals_smoke" "$VENDOR/../fixtures/hevc_8bit.265"
