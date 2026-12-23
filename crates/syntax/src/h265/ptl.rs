@@ -18,6 +18,10 @@ impl ProfileTierLevel {
             1 => "Main",
             2 => "Main 10",
             3 => "Main Still Picture",
+            4 => "Range Extensions",
+            5 => "High Throughput",
+            9 => "Screen Content Coding",
+            11 => "High Throughput Screen Content Coding",
             _ => "Unknown",
         }
     }
