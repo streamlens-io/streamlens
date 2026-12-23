@@ -1,0 +1,52 @@
+From 0bba301556f162e6063f945222074c6f678199ae Mon Sep 17 00:00:00 2001
+From: Axel Tobieson <ax2070to-s@student.lu.se>
+Date: Wed, 23 Dec 2026 16:35:32 +0100
+Subject: [PATCH] Size the H.264 chroma stage planes for 4:2:2
+
+- h264dec.c: ff_h264_sl_stages_alloc() reserved 4:2:0 chroma planes, but
+  the capture writes 16 rows per macroblock for 4:2:2 and ran past the end
+  of the side data. Take the height from chroma_y_shift, like the capture.
+---
+ libavcodec/h264dec.c         | 3 ++-
+ libavutil/sl_h264_analysis.h | 4 ++--
+ 2 files changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/libavcodec/h264dec.c b/libavcodec/h264dec.c
+index 9c55e7c..b81c953 100644
+--- a/libavcodec/h264dec.c
++++ b/libavcodec/h264dec.c
+@@ -940,7 +940,8 @@ int ff_h264_sl_stages_alloc(H264Context *h, H264Picture *pic)
+     const uint32_t height         = pic->mb_height * 16;
+     const uint32_t luma_stride    = width;
+     const uint32_t chroma_stride  = (width  + 1) / 2;
+-    const uint32_t chroma_height  = (height + 1) / 2;
++    /* The capture in h264_mb_template.c writes 16 >> chroma_y_shift rows per MB. */
++    const uint32_t chroma_height  = height >> h->chroma_y_shift;
+     const uint32_t luma_plane_sz  = luma_stride   * height;
+     const uint32_t chroma_plane_sz = chroma_stride * chroma_height;
+ 
+diff --git a/libavutil/sl_h264_analysis.h b/libavutil/sl_h264_analysis.h
+index 541d9ce..c1a5755 100644
+--- a/libavutil/sl_h264_analysis.h
++++ b/libavutil/sl_h264_analysis.h
+@@ -147,7 +147,7 @@ typedef struct SLH264MBRecord {
+  *   uint8_t[chroma_stride * chroma_height]   unfiltered Cb
+  *   uint8_t[chroma_stride * chroma_height]   unfiltered Cr
+  *
+- * chroma_height = (height + 1) / 2  for 4:2:0.
++ * chroma_height = height / 2 for 4:2:0, height for 4:2:2.
+  * luma_stride   = width  (tightly packed, no alignment padding).
+  * chroma_stride = (width + 1) / 2.
+  *
+@@ -167,7 +167,7 @@ typedef struct SLH264StagesHeader {
+     uint32_t height;         /**< Luma height in pixels */
+     uint32_t luma_stride;    /**< Bytes between luma rows (== width) */
+     uint32_t chroma_stride;  /**< Bytes between chroma rows (== (width+1)/2) */
+-    uint32_t chroma_height;  /**< Chroma plane height (== (height+1)/2) */
++    uint32_t chroma_height;  /**< Chroma plane height (height/2 for 4:2:0) */
+     /* offsets from start of this header to each plane */
+     uint32_t off_pred_y;
+     uint32_t off_pred_cb;
+-- 
+2.39.5 (Apple Git-154)
+
