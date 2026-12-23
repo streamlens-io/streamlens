@@ -52,6 +52,10 @@ $FF -f lavfi -i "$SRC" -c:v libx265 -x265-params "bframes=2:keyint=25" \
 $FF -f lavfi -i "$SRC" -c:v libx265 -x265-params "bframes=2:keyint=25:sao=1" \
     -pix_fmt yuv420p hevc_8bit.265
 
+# HEVC with several slices per picture and SAO on luma and chroma
+$FF -f lavfi -i "$SRC" -frames:v 10 -c:v libx265 \
+    -x265-params "bframes=2:slices=4:sao=1" -pix_fmt yuv420p hevc_slices.265
+
 # SEI messages from the encoders: HRD timing, HDR metadata, frame packing,
 # decoded picture hashes and user data (1 s each)
 SEI_SRC="testsrc2=size=320x240:rate=25:duration=1"
