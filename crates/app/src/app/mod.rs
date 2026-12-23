@@ -109,7 +109,9 @@ pub struct App {
     playback: Playback,
     hovered_bar: Option<u32>,
     hovered_pixel: Option<(u16, u16)>,
-    selected_pixel: Option<(u16, u16)>,
+    /// Block Info stays on the block at this pixel instead of following
+    /// the cursor.
+    locked_pixel: Option<(u16, u16)>,
 
     order: ChartOrder,
     qp_graph: bool,
@@ -199,6 +201,7 @@ pub enum Message {
     /// Click or drag on the overview strip.
     Overview(overview::Seek),
     Video(frame_view::Interaction),
+    UnlockBlock,
     SelectFrame(u32),
     /// Step in display order (what the eye expects).
     Step(i32),
@@ -311,7 +314,7 @@ impl App {
             playback: Playback::Stopped,
             hovered_bar: None,
             hovered_pixel: None,
-            selected_pixel: None,
+            locked_pixel: None,
             order: ChartOrder::Display,
             qp_graph: true,
             // Debug/testing hook: STREAMLENS_BITS_SPLIT=1
@@ -383,6 +386,7 @@ impl App {
                 Key::Named(Named::Home) => Some(Message::GoStart),
                 Key::Named(Named::End) => Some(Message::GoEnd),
                 Key::Named(Named::Space) => Some(Message::PlayPause),
+                Key::Named(Named::Escape) => Some(Message::UnlockBlock),
                 Key::Character("o") if modifiers.command() => Some(Message::OpenDialog),
                 Key::Character("g") if modifiers.command() => Some(Message::ToggleGoto),
                 Key::Character("+") | Key::Character("=") => Some(Message::ZoomIn),
