@@ -35,9 +35,9 @@ pub struct FrameRecord {
     /// Random access point (IDR / CRA / BLA, or recovery point).
     pub is_keyframe: bool,
     pub is_idr: bool,
-    /// Leading picture that references the GOP before its keyframe (H.265
-    /// RASL, H.264 open-GOP leading picture), so a decode started at that
-    /// keyframe cannot produce it.
+    /// Picture that references the GOP before its keyframe (H.265 RASL,
+    /// H.264 open-GOP leading picture, or a picture inside an H.264 intra
+    /// refresh), so a decode started at that keyframe cannot produce it.
     pub is_rasl: bool,
     /// Presentation timestamp in nanoseconds.
     pub pts: Option<i64>,

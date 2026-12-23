@@ -22,9 +22,12 @@ pub struct H264Analyzer {
     active_sps: Option<u32>,
     poc_state: PocState,
     dpb: Dpb,
-    /// POC of the last non-IDR (recovery point) keyframe; pictures that
-    /// follow it in decode order with a lower POC are its leading pictures.
+    /// POC from which on pictures are correct when decoding starts at the
+    /// last keyframe, if that is a recovery point (not an IDR).
     recovery_poc: Option<i32>,
+    /// Intra refresh: frame_num at which `recovery_poc` becomes known
+    /// (recovery_frame_cnt after the recovery point, D.2.8).
+    recovery_frame_num: Option<u32>,
     param_sets: ParameterSetStore,
 }
 
@@ -52,7 +55,7 @@ impl AuAnalyzer for H264Analyzer {
         let mut nals = Vec::new();
         let mut first_slice: Option<(h264::NalHeader, h264::SliceHeader)> = None;
         let mut slice_count = 0u16;
-        let mut recovery_point = false;
+        let mut recovery_frame_cnt = None;
 
         for nal in iter_nals(au) {
             if nal.bytes.is_empty() {
@@ -105,8 +108,12 @@ impl AuAnalyzer for H264Analyzer {
                     NalType::Sei => {
                         let sps = self.active_sps.and_then(|id| self.sps.get(&id));
                         for msg in h264::sei::parse_sei(&mut r, sps)? {
-                            if matches!(msg.payload, SeiPayload::RecoveryPoint { .. }) {
-                                recovery_point = true;
+                            if let SeiPayload::RecoveryPoint {
+                                recovery_frame_cnt: cnt,
+                                ..
+                            } = msg.payload
+                            {
+                                recovery_frame_cnt = Some(cnt);
                             }
                         }
                     }
@@ -142,14 +149,27 @@ impl AuAnalyzer for H264Analyzer {
             self.poc_state.mmco5(0);
         }
 
-        // Open GOP: leading pictures of a recovery point may reference the
-        // GOP before it, so (like H.265 RASL) a decode started at the
-        // recovery point cannot produce them.
-        let is_keyframe = is_idr || recovery_point;
-        let is_leading = !is_keyframe && self.recovery_poc.is_some_and(|k| poc < k);
-        if is_keyframe {
-            self.recovery_poc = (!is_idr).then_some(poc);
-        } else if mmco5 {
+        // A decode started at a recovery point cannot produce the pictures
+        // before the recovery is complete (like H.265 RASL): the leading
+        // pictures of an open GOP, and with intra refresh the recovery point
+        // itself and the pictures up to recovery_frame_cnt later.
+        let is_keyframe = is_idr || recovery_frame_cnt.is_some();
+        if is_idr {
+            self.recovery_poc = None;
+            self.recovery_frame_num = None;
+        } else if let Some(cnt) = recovery_frame_cnt {
+            self.recovery_poc = Some(i32::MAX);
+            self.recovery_frame_num =
+                Some(sh.frame_num.wrapping_add(cnt) % (1 << sps.log2_max_frame_num));
+        }
+        if self.recovery_frame_num == Some(sh.frame_num)
+            && (is_ref || recovery_frame_cnt == Some(0))
+        {
+            self.recovery_poc = Some(poc);
+            self.recovery_frame_num = None;
+        }
+        let is_leading = self.recovery_poc.is_some_and(|k| poc < k);
+        if mmco5 && !is_keyframe && self.recovery_frame_num.is_none() {
             self.recovery_poc = None;
         }
 

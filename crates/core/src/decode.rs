@@ -195,13 +195,12 @@ impl DecodeService {
             .as_ref()
             .is_some_and(|l| l.can_reach(index, target))
         {
-            if index.is_undecodable_leading(target) {
-                return Err(Error::Pipeline(format!(
-                    "frame {target} is a leading (RASL) picture at stream start; \
-                     its references precede the stream and no decoder can produce it"
-                )));
-            }
-            let start = start_keyframe_for(index, target);
+            let start = index.start_keyframe(target).ok_or_else(|| {
+                Error::Pipeline(format!(
+                    "the references of frame {target} precede the stream; \
+                     no decoder can produce it"
+                ))
+            })?;
             log::debug!("decoder restart at keyframe {start} for frame {target}");
             self.live = Some(self.start_at(start)?);
         }
@@ -405,16 +404,4 @@ fn send_pictures(output: &mpsc::Sender<Output>, pictures: &mut Vec<Picture>) -> 
             }))
             .is_ok()
     })
-}
-
-/// Keyframe to start a fresh decoder at for `target`. Leading (RASL)
-/// pictures reference the GOP before their own keyframe, so decode must
-/// begin one keyframe earlier to produce them.
-fn start_keyframe_for(index: &StreamIndex, target: u32) -> u32 {
-    let k = index.keyframe_before(target);
-    if index.frames[target as usize].is_rasl && k > 0 {
-        index.keyframe_before(k - 1)
-    } else {
-        k
-    }
 }
