@@ -29,6 +29,11 @@ $FF -f lavfi -i "$SRC" -c:v libx264 -profile:v high -bf 2 -g 25 \
     -x264-params "open-gop=1:keyint=25:min-keyint=25:scenecut=0" \
     -pix_fmt yuv420p -f mpegts h264_opengop.ts
 
+# H.264 intra refresh: recovery points without an IDR or I-frame, from which
+# decoding is correct only after recovery_frame_cnt frames
+$FF -f lavfi -i "$SRC" -c:v libx264 -bf 2 -g 25 \
+    -x264-params "intra-refresh=1" -pix_fmt yuv420p h264_intra_refresh.264
+
 # H.264 raw elementary stream (Annex B)
 $FF -f lavfi -i "$SRC" -c:v libx264 -profile:v high -bf 2 -g 25 \
     -slices 2 -pix_fmt yuv420p h264_prog.264

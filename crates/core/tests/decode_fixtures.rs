@@ -314,6 +314,19 @@ fn seek_labels_match_ffmpeg_h264_open_gop() {
     assert_seek_labels_match_ffmpeg("h264_opengop.ts");
 }
 
+/// The recovery points themselves and the pictures of the refresh that
+/// follows need a decode from an earlier keyframe.
+#[test]
+fn seek_labels_match_ffmpeg_h264_intra_refresh() {
+    let index = Session::open(fixture("h264_intra_refresh.264"), |_| {})
+        .unwrap()
+        .index()
+        .clone();
+    let recovering = |f: &&streamlens_types::FrameRecord| f.is_rasl && f.is_keyframe;
+    assert_eq!(index.frames.iter().filter(recovering).count(), 2);
+    assert_seek_labels_match_ffmpeg("h264_intra_refresh.264");
+}
+
 #[test]
 fn seek_labels_match_ffmpeg_hevc() {
     assert_seek_labels_match_ffmpeg("hevc_8bit.mp4");

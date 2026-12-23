@@ -107,10 +107,34 @@ impl StreamIndex {
             .unwrap_or(0)
     }
 
-    /// True for leading (RASL) pictures whose reference GOP precedes the
-    /// start of the stream — no decoder can produce them.
+    /// Keyframe to start a fresh decoder at to get `decode_index`: the one
+    /// before it, or for pictures that a decode from there cannot produce
+    /// (`is_rasl`) an earlier one from which decoding is correct before the
+    /// next keyframe. `None` when the stream has no such keyframe.
+    pub fn start_keyframe(&self, decode_index: u32) -> Option<u32> {
+        let mut keyframe = self.keyframe_before(decode_index);
+        if !self.frames[decode_index as usize].is_rasl {
+            return Some(keyframe);
+        }
+        while keyframe > 0 {
+            let previous = self.keyframe_before(keyframe - 1);
+            if self
+                .frames
+                .iter_from(previous as usize)
+                .take_while(|f| f.decode_index < keyframe)
+                .any(|f| !f.is_rasl)
+            {
+                return Some(previous);
+            }
+            keyframe = previous;
+        }
+        None
+    }
+
+    /// True for pictures whose references precede the start of the stream —
+    /// no decoder can produce them.
     pub fn is_undecodable_leading(&self, decode_index: u32) -> bool {
-        self.frames[decode_index as usize].is_rasl && self.keyframe_before(decode_index) == 0
+        self.start_keyframe(decode_index).is_none()
     }
 
     /// Decode index shown at a display position.
