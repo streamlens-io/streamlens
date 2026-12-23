@@ -1,0 +1,61 @@
+From 4799f7a608d29f44801dbdd28363e17f46e53085 Mon Sep 17 00:00:00 2001
+From: Axel Tobieson <ax2070to-s@student.lu.se>
+Date: Thu, 24 Dec 2026 00:38:56 +0100
+Subject: [PATCH 11/11] Add an option to return H.264 pictures in decoding
+ order
+
+Without max_num_reorder_frames in the SPS, the output delay is a guess that
+grows when a picture comes too late, and that picture is lost. The caller
+knows the order, so sl_decode_order returns every picture at once.
+---
+ libavcodec/h264_slice.c | 6 ++++++
+ libavcodec/h264dec.c    | 1 +
+ libavcodec/h264dec.h    | 3 +++
+ 3 files changed, 10 insertions(+)
+
+diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
+index 7ea4160..c8ae732 100644
+--- a/libavcodec/h264_slice.c
++++ b/libavcodec/h264_slice.c
+@@ -1341,6 +1341,12 @@ static int h264_select_output_frame(H264Context *h)
+     cur->mmco_reset = h->mmco_reset;
+     h->mmco_reset = 0;
+ 
++    if (h->sl_decode_order) {
++        h->frame_recovered |= cur->recovered;
++        h->next_output_pic  = cur;
++        return 0;
++    }
++
+     if (sps->bitstream_restriction_flag ||
+         h->avctx->strict_std_compliance >= FF_COMPLIANCE_STRICT) {
+         h->avctx->has_b_frames = FFMAX(h->avctx->has_b_frames, sps->num_reorder_frames);
+diff --git a/libavcodec/h264dec.c b/libavcodec/h264dec.c
+index b81c953..04111a3 100644
+--- a/libavcodec/h264dec.c
++++ b/libavcodec/h264dec.c
+@@ -1234,6 +1234,7 @@ static const AVOption h264_options[] = {
+     { "noref_gray", "Avoid using gray gap frames as references", OFFSET(noref_gray), AV_OPT_TYPE_BOOL, {.i64 = 1}, 0, 1, VD },
+     { "export_sl_analysis", "Export Streamlens per-MB analysis side data (FF_THREAD_FRAME safe)", OFFSET(export_sl_analysis), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, VD },
+     { "export_sl_stages", "Also export predicted/unfiltered stage planes (needs export_sl_analysis)", OFFSET(export_sl_stages), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, VD },
++    { "sl_decode_order", "Return every picture as soon as it is decoded, in decoding order", OFFSET(sl_decode_order), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, VD },
+     { NULL },
+ };
+ 
+diff --git a/libavcodec/h264dec.h b/libavcodec/h264dec.h
+index d680e14..0ec7775 100644
+--- a/libavcodec/h264dec.h
++++ b/libavcodec/h264dec.h
+@@ -587,6 +587,9 @@ typedef struct H264Context {
+     /** Streamlens: also export predicted/unfiltered stage planes (AVOption
+      *  "export_sl_stages"; costs ~2 frame copies per picture). */
+     int export_sl_stages;
++    /** Streamlens: return every picture as soon as it is decoded, in decoding
++     *  order (AVOption "sl_decode_order"). */
++    int sl_decode_order;
+     /**
+      * Pointer into the AV_FRAME_DATA_SL_H264_ANALYSIS side data allocated on
+      * h->cur_pic_ptr->f at frame start.  Points at the first SLH264MBRecord
+-- 
+2.39.5 (Apple Git-154)
+
