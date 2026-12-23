@@ -24,10 +24,6 @@ const MB_TYPE_8X16: u32 = 1 << 5;
 const MB_TYPE_8X8: u32 = 1 << 6;
 const MB_TYPE_DIRECT2: u32 = 1 << 8;
 const MB_TYPE_SKIP: u32 = 1 << 17;
-const MB_TYPE_P0L0: u32 = 1 << 12;
-const MB_TYPE_P1L0: u32 = 1 << 13;
-const MB_TYPE_P0L1: u32 = 1 << 14;
-const MB_TYPE_P1L1: u32 = 1 << 15;
 
 // FFmpeg intra4x4 mode codes that are internal DC fallbacks → map to standard DC (2).
 const FFMPEG_LEFT_DC_PRED: i8 = 9;
@@ -534,18 +530,10 @@ fn push_mb_pus(
 ) {
     match pred {
         PredMode::Intra | PredMode::Pcm => push_intra_pus(rec, mb_rect, mbt, out),
-        PredMode::Inter => push_inter_pus(rec, mb_rect, mbt, out),
-        PredMode::Skip | PredMode::Direct => out.push(PredictionUnit {
-            rect: mb_rect,
-            inter: Some(InterInfo {
-                mv: [Some(MotionVector { x: 0, y: 0 }), None],
-                mvd: [None, None],
-                ref_idx: [None, None],
-                ref_poc: [None, None],
-                merge: None,
-            }),
-            intra: None,
-        }),
+        // Skip and direct MBs carry their inferred partitions and vectors.
+        PredMode::Inter | PredMode::Skip | PredMode::Direct => {
+            push_inter_pus(rec, mb_rect, mbt, out)
+        }
     }
 }
 
@@ -615,183 +603,79 @@ fn map_chroma_mode(raw: u8) -> u8 {
 
 fn push_inter_pus(rec: &SLH264MBRecord, mb_rect: Rect, mbt: u32, out: &mut Vec<PredictionUnit>) {
     if mbt & MB_TYPE_16X16 != 0 {
-        out.push(inter_pu(rec, mb_rect, 0, 0));
+        push_partitions(rec, mb_rect, (0, 0), 16, (16, 16), out);
     } else if mbt & MB_TYPE_16X8 != 0 {
-        let h2 = mb_rect.h / 2;
-        out.push(inter_pu(
-            rec,
-            Rect {
-                x: mb_rect.x,
-                y: mb_rect.y,
-                w: mb_rect.w,
-                h: h2,
-            },
-            0,
-            0,
-        ));
-        out.push(inter_pu(
-            rec,
-            Rect {
-                x: mb_rect.x,
-                y: mb_rect.y + h2,
-                w: mb_rect.w,
-                h: mb_rect.h - h2,
-            },
-            1,
-            8,
-        ));
+        push_partitions(rec, mb_rect, (0, 0), 16, (16, 8), out);
     } else if mbt & MB_TYPE_8X16 != 0 {
-        let w2 = mb_rect.w / 2;
-        out.push(inter_pu(
-            rec,
-            Rect {
-                x: mb_rect.x,
-                y: mb_rect.y,
-                w: w2,
-                h: mb_rect.h,
-            },
-            0,
-            0,
-        ));
-        out.push(inter_pu(
-            rec,
-            Rect {
-                x: mb_rect.x + w2,
-                y: mb_rect.y,
-                w: mb_rect.w - w2,
-                h: mb_rect.h,
-            },
-            2,
-            2,
-        ));
+        push_partitions(rec, mb_rect, (0, 0), 16, (8, 16), out);
     } else if mbt & MB_TYPE_8X8 != 0 {
-        // Four 8x8 partitions, each with its own sub_mb_type.
-        for part in 0..4usize {
-            let part_col = (part % 2) as u16;
-            let part_row = (part / 2) as u16;
-            let p_rect = Rect {
-                x: mb_rect.x + part_col * 8,
-                y: mb_rect.y + part_row * 8,
-                w: 8,
-                h: 8,
+        let sub_mb_type = rec.sub_mb_type; // packed field, copy out
+        for (part, sub) in sub_mb_type.into_iter().enumerate() {
+            let origin = (part as u16 % 2 * 8, part as u16 / 2 * 8);
+            // FFmpeg reuses the MB flags for sub-macroblock types, one size
+            // down: 16x16 means an unsplit 8x8 (IS_SUB_8X8 etc. in
+            // libavcodec/h264dec.h).
+            let size = if sub & MB_TYPE_16X8 != 0 {
+                (8, 4)
+            } else if sub & MB_TYPE_8X16 != 0 {
+                (4, 8)
+            } else if sub & MB_TYPE_8X8 != 0 {
+                (4, 4)
+            } else {
+                (8, 8)
             };
-            // base 4x4 block index within the MB for this 8x8 partition.
-            let base_blk4 = (part_row as usize * 2) * 4 + part_col as usize * 2;
-            let sub = rec.sub_mb_type[part];
-            push_sub_mb_pus(rec, p_rect, sub, part, base_blk4, out);
+            push_partitions(rec, mb_rect, origin, 8, size, out);
         }
     } else {
-        out.push(inter_pu(rec, mb_rect, 0, 0));
+        push_partitions(rec, mb_rect, (0, 0), 16, (16, 16), out);
     }
 }
 
-fn push_sub_mb_pus(
+/// Splits the `extent`-sized square at `origin` (relative to the MB) into
+/// partitions. Partitions are clipped to the picture; those fully outside
+/// the cropping window are dropped.
+fn push_partitions(
     rec: &SLH264MBRecord,
-    p_rect: Rect,
-    sub: u32,
-    part: usize,
-    base_blk4: usize,
+    mb_rect: Rect,
+    origin: (u16, u16),
+    extent: u16,
+    (w, h): (u16, u16),
     out: &mut Vec<PredictionUnit>,
 ) {
-    if sub & MB_TYPE_8X8 != 0 || sub == 0 {
-        out.push(inter_pu(rec, p_rect, part, base_blk4));
-    } else if sub & MB_TYPE_16X8 != 0 {
-        // 8x4 within the 8x8.
-        let h2 = p_rect.h / 2;
-        out.push(inter_pu(
-            rec,
-            Rect {
-                x: p_rect.x,
-                y: p_rect.y,
-                w: p_rect.w,
-                h: h2,
-            },
-            part,
-            base_blk4,
-        ));
-        out.push(inter_pu(
-            rec,
-            Rect {
-                x: p_rect.x,
-                y: p_rect.y + h2,
-                w: p_rect.w,
-                h: p_rect.h - h2,
-            },
-            part,
-            base_blk4 + 4,
-        ));
-    } else if sub & MB_TYPE_8X16 != 0 {
-        // 4x8 within the 8x8.
-        let w2 = p_rect.w / 2;
-        out.push(inter_pu(
-            rec,
-            Rect {
-                x: p_rect.x,
-                y: p_rect.y,
-                w: w2,
-                h: p_rect.h,
-            },
-            part,
-            base_blk4,
-        ));
-        out.push(inter_pu(
-            rec,
-            Rect {
-                x: p_rect.x + w2,
-                y: p_rect.y,
-                w: p_rect.w - w2,
-                h: p_rect.h,
-            },
-            part,
-            base_blk4 + 1,
-        ));
-    } else {
-        // Four 4x4 PUs.
-        for sub_part in 0..4usize {
-            let sc = (sub_part % 2) as u16;
-            let sr = (sub_part / 2) as u16;
-            let pu_rect = Rect {
-                x: p_rect.x + sc * 4,
-                y: p_rect.y + sr * 4,
-                w: 4,
-                h: 4,
+    for y in (origin.1..origin.1 + extent).step_by(h as usize) {
+        for x in (origin.0..origin.0 + extent).step_by(w as usize) {
+            if x >= mb_rect.w || y >= mb_rect.h {
+                continue;
+            }
+            let rect = Rect {
+                x: mb_rect.x + x,
+                y: mb_rect.y + y,
+                w: w.min(mb_rect.w - x),
+                h: h.min(mb_rect.h - y),
             };
-            out.push(inter_pu(rec, pu_rect, part, base_blk4 + sub_part));
+            out.push(inter_pu(rec, rect, (y / 4 * 4 + x / 4) as usize));
         }
     }
 }
 
-/// Build one inter PredictionUnit from MV at blk4 index and ref_idx at the 8x8 part index.
-fn inter_pu(rec: &SLH264MBRecord, rect: Rect, part: usize, blk4: usize) -> PredictionUnit {
-    let mbt = rec.mb_type;
-    let part_idx = part.min(3);
-    let blk_idx = blk4.min(15);
-
-    // A list is active when the corresponding flags are set or it's a simple inter MB.
-    let has_l0 = (mbt & (MB_TYPE_P0L0 | MB_TYPE_P1L0)) != 0
-        || (mbt & (MB_TYPE_16X16 | MB_TYPE_16X8 | MB_TYPE_8X16 | MB_TYPE_8X8)) != 0;
-    let has_l1 = (mbt & (MB_TYPE_P0L1 | MB_TYPE_P1L1)) != 0;
-
-    let mv0 = has_l0.then(|| MotionVector {
-        x: rec.mv[0][blk_idx][0],
-        y: rec.mv[0][blk_idx][1],
+/// Build one inter PredictionUnit from the partition's top-left 4x4 block
+/// (raster index within the MB).
+fn inter_pu(rec: &SLH264MBRecord, rect: Rect, blk4: usize) -> PredictionUnit {
+    let blk8 = blk4 / 8 * 2 + blk4 % 4 / 2;
+    // -1 = list not used by this 8x8.
+    let ref_idx = [0, 1].map(|list| u8::try_from(rec.ref_idx[list][blk8]).ok());
+    let mv = [0, 1].map(|list| {
+        ref_idx[list].map(|_| MotionVector {
+            x: rec.mv[list][blk4][0],
+            y: rec.mv[list][blk4][1],
+        })
     });
-    let mv1 = has_l1.then(|| MotionVector {
-        x: rec.mv[1][blk_idx][0],
-        y: rec.mv[1][blk_idx][1],
-    });
-
-    let ref_idx0 =
-        (has_l0 && rec.ref_idx[0][part_idx] >= 0).then(|| rec.ref_idx[0][part_idx] as u8);
-    let ref_idx1 =
-        (has_l1 && rec.ref_idx[1][part_idx] >= 0).then(|| rec.ref_idx[1][part_idx] as u8);
-
     PredictionUnit {
         rect,
         inter: Some(InterInfo {
-            mv: [mv0, mv1],
+            mv,
             mvd: [None, None],
-            ref_idx: [ref_idx0, ref_idx1],
+            ref_idx,
             ref_poc: [None, None], // ref_poc not available from the analysis record.
             merge: None,
         }),

@@ -28,6 +28,13 @@ $FF -f lavfi -i "$SRC" -c:v libx264 -profile:v high -bf 2 -g 25 \
 $FF -f lavfi -i "$SRC" -c:v libx264 -profile:v high -bf 2 -g 25 \
     -slices 2 -pix_fmt yuv420p h264_prog.264
 
+# H.264 with all partition sizes, several references and a cropped bottom
+# macroblock row; no weighted prediction, so the prediction can be rebuilt
+# from the motion vectors alone
+$FF -f lavfi -i "testsrc2=size=320x180:rate=25:duration=1" -c:v libx264 \
+    -preset slower -bf 3 -x264-params "partitions=all:ref=4:weightp=0:weightb=0" \
+    -pix_fmt yuv420p h264_partitions.mp4
+
 # HEVC 8-bit MP4 (B-frames, SAO on)
 $FF -f lavfi -i "$SRC" -c:v libx265 -x265-params "bframes=2:keyint=25:sao=1" \
     -pix_fmt yuv420p -tag:v hvc1 hevc_8bit.mp4
