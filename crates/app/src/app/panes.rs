@@ -33,8 +33,11 @@ impl App {
 
     pub(super) fn video_pane(&self) -> Element<'_, Message> {
         // Stage planes are captured lazily: clicking a stage tab enables
-        // capture and re-decodes. 8-bit only (decoder patch limitation).
-        let obtainable = self.frame.as_ref().is_some_and(|f| f.image.bit_depth == 8);
+        // capture and re-decodes.
+        let obtainable = self
+            .frame
+            .as_ref()
+            .is_some_and(|f| f.analysis.stages_supported);
         let available = |stage: Stage| stage == Stage::Decoded || obtainable;
         let mut stage_tabs = row![].spacing(2).padding(2);
         for stage in Stage::ALL {
@@ -45,7 +48,7 @@ impl App {
                     Message::SetStage(stage),
                 ));
             } else {
-                // Unavailable (no frame / >8-bit): dimmed, no action.
+                // Unavailable (no frame / format): dimmed, no action.
                 stage_tabs = stage_tabs.push(
                     button(text(stage.label()).size(12))
                         .padding([3, 8])

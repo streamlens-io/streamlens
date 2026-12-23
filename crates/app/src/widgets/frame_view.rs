@@ -1126,6 +1126,7 @@ mod tests {
                     cus: Vec::new(),
                     pus: Vec::new(),
                     tus: Vec::new(),
+                    stages_supported: true,
                     stages: StagePlanes::default(),
                 }),
             };
