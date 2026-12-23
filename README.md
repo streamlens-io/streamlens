@@ -54,6 +54,10 @@ commit), applies the patches from `vendor/patches/` (which add per-block
 analysis export), and installs static libraries into `vendor/`. Nothing is
 installed system-wide.
 
+## AI usage transparcary
+This project started out quite humble, as an attempt to add debug information to the decoders. But it was something I really needed, and I couldn't find anything open source that did what I wanted.
+More and more of the code in this repository is AI-written, and parts of it are bloated. I want to come back and clean that up.
+
 ## License
 
 streamlens is licensed under [MIT](LICENSE-MIT) or
