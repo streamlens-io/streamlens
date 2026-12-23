@@ -210,6 +210,9 @@ pub struct FrameAnalysis {
     pub crop_y: u32,
     /// 16 for AVC; CTU size (16/32/64) for HEVC.
     pub superblock_size: u32,
+    /// The decoder reports bits per superblock only: [`CodingUnit::bits`]
+    /// is a share of them by area, not a measurement.
+    pub cu_bits_estimated: bool,
     pub poc: i32,
     /// Row-major grid of the superblocks that the cropped picture shows.
     pub superblocks: Vec<SuperBlock>,

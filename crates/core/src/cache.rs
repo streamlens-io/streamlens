@@ -128,6 +128,7 @@ mod tests {
                 crop_x: 0,
                 crop_y: 0,
                 superblock_size: 16,
+                cu_bits_estimated: false,
                 poc: 0,
                 superblocks: Vec::new(),
                 cus: Vec::new(),
