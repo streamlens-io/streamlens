@@ -203,7 +203,7 @@ fn h264_mmco5_starts_a_new_display_period() {
             },
         ),
     ];
-    let mut stream = h264_writer::parameter_sets();
+    let mut stream = h264_writer::parameter_sets(false);
     for (_, picture) in pictures {
         stream.extend(h264_writer::picture(Picture {
             value: 16,
@@ -220,4 +220,99 @@ fn h264_mmco5_starts_a_new_display_period() {
     assert_eq!(order, pictures.map(|(display_index, _)| display_index));
     let pocs: Vec<i32> = frames.iter().map(|f| f.poc).collect();
     assert_eq!(pocs, [0, 4, 2, 0, 4, 2]);
+}
+
+/// In raw H.264 each field is an access unit of its own; two of them make a
+/// frame.
+#[test]
+fn h264_field_pairs_are_one_frame() {
+    use h264_writer::Picture;
+    let field = |bottom, frame_num, poc_lsb| Picture {
+        reference: true,
+        bottom_field: Some(bottom),
+        frame_num,
+        poc_lsb,
+        ..Default::default()
+    };
+    let fields = [
+        Picture {
+            idr: true,
+            value: 20,
+            ..field(false, 0, 0)
+        },
+        Picture {
+            value: 30,
+            ..field(true, 0, 1)
+        },
+        Picture {
+            value: 40,
+            ..field(false, 1, 2)
+        },
+        Picture {
+            value: 50,
+            ..field(true, 1, 3)
+        },
+        // References: the top field of frame 1, its bottom field and the
+        // top field of frame 0.
+        Picture {
+            refs: 3,
+            ..field(false, 2, 4)
+        },
+        // The first reference is the bottom field of frame 1.
+        Picture {
+            refs: 2,
+            ..field(true, 2, 5)
+        },
+        Picture {
+            refs: 2,
+            reference: false,
+            ..field(false, 3, 6)
+        },
+        Picture {
+            refs: 1,
+            reference: false,
+            ..field(true, 3, 7)
+        },
+    ];
+    let units: Vec<Vec<u8>> = fields.into_iter().map(h264_writer::picture).collect();
+    let stream = [vec![h264_writer::parameter_sets(true)], units.clone()]
+        .concat()
+        .concat();
+    let path = std::env::temp_dir().join(format!("streamlens-fields-{}.264", std::process::id()));
+    std::fs::write(&path, &stream).unwrap();
+    let mut session = streamlens_core::Session::open(&path, |_| {}).expect("open");
+    let index = session.index();
+
+    assert_eq!(index.frames.len(), 4);
+    let sizes: Vec<u64> = index.frames.iter().map(|f| f.size_bytes as u64).collect();
+    let offsets: Vec<u64> = index.frames.iter().map(|f| f.file_offset).collect();
+    let ends: Vec<u64> = sizes.iter().zip(&offsets).map(|(s, o)| s + o).collect();
+    assert_eq!(offsets[0], 0);
+    assert_eq!(ends[..3], offsets[1..]);
+    assert_eq!(ends[3], stream.len() as u64);
+    assert!(index.frames.iter().all(|f| f.slice_count == 2));
+    let refs: Vec<&[u32]> = index.frames.iter().map(|f| &*f.ref_frames[0]).collect();
+    assert_eq!(refs, [&[][..], &[], &[1, 0], &[2]]);
+
+    // Backwards, so that every frame needs a seek.
+    for (i, rows) in [(20, 30), (40, 50), (40, 50), (40, 50)]
+        .into_iter()
+        .enumerate()
+        .rev()
+    {
+        let frame = session.frame(i as u32).expect("frame");
+        let luma = &frame.image.planes[0];
+        assert_eq!((luma[0], luma[32]), rows, "frame {i}");
+
+        let nals = session.headers(i as u32).expect("headers");
+        let summary: Vec<_> = index.analysis[i]
+            .nals
+            .iter()
+            .map(|n| (n.offset, n.size))
+            .collect();
+        let read: Vec<_> = nals.iter().map(|n| (n.offset, n.size)).collect();
+        assert_eq!(read, summary, "frame {i}");
+        assert_eq!(read.len(), if i == 0 { 4 } else { 2 });
+    }
+    std::fs::remove_file(&path).unwrap();
 }

@@ -24,6 +24,9 @@ pub struct NalSummary {
 /// Everything the syntax layer learns about one access unit.
 #[derive(Debug, Clone)]
 pub struct AuSummary {
+    /// The second field of the frame that the previous access unit started.
+    /// Only `slice_count` and `nals` add to that frame.
+    pub second_field: bool,
     pub frame_type: FrameType,
     pub is_idr: bool,
     /// Every picture before this one is output before it, whatever its POC:
