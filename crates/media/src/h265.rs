@@ -9,6 +9,7 @@ use streamlens_types::analysis::{
 };
 use streamlens_types::frame::Codec;
 
+use crate::crop::CropWindow;
 use crate::decode::{Decoder, Picture};
 use crate::ffi::de265::*;
 use crate::Error;
@@ -138,7 +139,15 @@ unsafe fn extract_picture(img: *const de265_image) -> Result<Picture, Error> {
     }
 
     let poc = de265_internals_get_image_poc(img);
-    let analysis = build_analysis(img, width, height, subsampling, poc);
+    let (mut x, mut y) = (0i32, 0i32);
+    de265_internals_get_conformance_window_offset(img, &mut x, &mut y);
+    let window = CropWindow {
+        x: x as u32,
+        y: y as u32,
+        width,
+        height,
+    };
+    let analysis = build_analysis(img, window, subsampling, poc);
     Ok(Picture {
         tag,
         image,
@@ -235,8 +244,7 @@ fn residual(unfiltered: &PlanarImage, predicted: &PlanarImage) -> SignedImage {
 /// Build a `FrameAnalysis` from the libde265 internals API for one picture.
 fn build_analysis(
     img: *const de265_image,
-    width: u32,
-    height: u32,
+    window: CropWindow,
     subsampling: Subsampling,
     poc: i32,
 ) -> FrameAnalysis {
@@ -365,8 +373,8 @@ fn build_analysis(
             read_internals_plane_8bit(
                 img,
                 de265_internals_param_DE265_INTERNALS_DECODER_PARAM_SAVE_PREDICTION,
-                width,
-                height,
+                window.width,
+                window.height,
                 subsampling,
             )
         };
@@ -374,8 +382,8 @@ fn build_analysis(
             read_internals_plane_8bit(
                 img,
                 de265_internals_param_DE265_INTERNALS_DECODER_PARAM_SAVE_UNFILTERED,
-                width,
-                height,
+                window.width,
+                window.height,
                 subsampling,
             )
         };
@@ -401,22 +409,22 @@ fn build_analysis(
     let mut pus_arena: Vec<PredictionUnit> = Vec::with_capacity(ctb_total * 8);
     let mut tus_arena: Vec<TransformUnit> = Vec::with_capacity(ctb_total * 8);
 
-    for ctb_row in 0..ctb_h {
-        for ctb_col in 0..ctb_w {
-            let ctb_idx = ctb_row * ctb_w + ctb_col;
+    let (ctb_cols, ctb_rows) = window.grid(ctb_size);
+    for ctb_row in ctb_rows {
+        for ctb_col in ctb_cols.clone() {
+            let ctb_idx = ctb_row as usize * ctb_w + ctb_col as usize;
             let slice_idx = ctb_slice[ctb_idx];
             let ctb_bits = ctb_bits_raw[ctb_idx];
 
-            let ctb_x = (ctb_col as u32 * ctb_size).min(width) as u16;
-            let ctb_y = (ctb_row as u32 * ctb_size).min(height) as u16;
-            let ctb_actual_w = (ctb_size).min(width - ctb_x as u32) as u16;
-            let ctb_actual_h = (ctb_size).min(height - ctb_y as u32) as u16;
-
-            let ctb_rect = Rect {
-                x: ctb_x,
-                y: ctb_y,
-                w: ctb_actual_w,
-                h: ctb_actual_h,
+            let ctb_x = ctb_col * ctb_size;
+            let ctb_y = ctb_row * ctb_size;
+            let Some(ctb_rect) = window.clip(Rect {
+                x: ctb_x as u16,
+                y: ctb_y as u16,
+                w: ctb_size as u16,
+                h: ctb_size as u16,
+            }) else {
+                continue;
             };
 
             // Collect CUs within this CTB from the CB grid.
@@ -446,8 +454,7 @@ fn build_analysis(
                 min_tu_size,
                 ctb_log2,
                 pb_unit,
-                width,
-                height,
+                window,
             );
 
             superblocks.push(SuperBlock {
@@ -461,8 +468,10 @@ fn build_analysis(
 
     FrameAnalysis {
         codec: Codec::H265,
-        width,
-        height,
+        width: window.width,
+        height: window.height,
+        crop_x: window.x,
+        crop_y: window.y,
         superblock_size: ctb_size,
         poc,
         superblocks,
@@ -500,8 +509,7 @@ fn build_cus_for_ctb(
     min_tu_size: u32,
     ctb_log2: u32,
     pb_unit: u32,
-    width: u32,
-    height: u32,
+    window: CropWindow,
 ) -> ArenaRange {
     let cu_start = cus_arena.len() as u32;
     let min_cb_size = 1u32 << cb_log2;
@@ -515,8 +523,8 @@ fn build_cus_for_ctb(
     // First pass: collect (cu_area, cu_rect) for CUs in this CTB.
     // We need this to distribute ctb_bits proportionally to CU area.
     // (CABAC only gives byte-granularity per CTB, not per CU.)
-    // (cu_x, cu_y, part_mode, log2_cb_size, cu_w, cu_h, pred, qp, depth)
-    type CuParam = (u16, u16, u32, u16, u16, PredMode, i8, u8);
+    // (coded rect, visible rect, part_mode, pred, qp, depth)
+    type CuParam = (Rect, Rect, u16, PredMode, i8, u8);
     let mut cu_areas: Vec<u32> = Vec::new();
     let mut cu_params: Vec<CuParam> = Vec::new();
 
@@ -541,14 +549,15 @@ fn build_cus_for_ctb(
             }
 
             let cb_size = 1u32 << log2_cb_size;
-            let cu_x = (cb_col as u32 * min_cb_size) as u16;
-            let cu_y = (cb_row as u32 * min_cb_size) as u16;
-            let cu_w = (cb_size).min(width.saturating_sub(cu_x as u32)) as u16;
-            let cu_h = (cb_size).min(height.saturating_sub(cu_y as u32)) as u16;
-
-            if cu_w == 0 || cu_h == 0 {
+            let cu_rect = Rect {
+                x: (cb_col as u32 * min_cb_size) as u16,
+                y: (cb_row as u32 * min_cb_size) as u16,
+                w: cb_size as u16,
+                h: cb_size as u16,
+            };
+            let Some(visible) = window.clip(cu_rect) else {
                 continue;
-            }
+            };
 
             let part_mode = (v >> 3) & 0x7;
             let pred_mode_raw = (v >> 6) & 0x3;
@@ -562,9 +571,9 @@ fn build_cus_for_ctb(
                 _ => PredMode::Inter,
             };
 
-            let area = cu_w as u32 * cu_h as u32;
+            let area = visible.w as u32 * visible.h as u32;
             cu_areas.push(area);
-            cu_params.push((cu_x, cu_y, part_mode as u32, cu_w, cu_h, pred, qp, depth));
+            cu_params.push((cu_rect, visible, part_mode, pred, qp, depth));
         }
     }
 
@@ -572,14 +581,7 @@ fn build_cus_for_ctb(
     let total_area: u32 = cu_areas.iter().sum();
 
     for (i, params) in cu_params.iter().enumerate() {
-        let (cu_x, cu_y, part_mode, cu_w, cu_h, pred, qp, depth) = *params;
-
-        let cu_rect = Rect {
-            x: cu_x,
-            y: cu_y,
-            w: cu_w,
-            h: cu_h,
-        };
+        let (cu_rect, visible, part_mode, pred, qp, depth) = *params;
 
         // Distribute CTB bits proportionally to CU area (CABAC byte
         // granularity makes this approximate).
@@ -596,7 +598,8 @@ fn build_cus_for_ctb(
         build_pus_into(
             pus_arena,
             cu_rect,
-            part_mode as u16,
+            window,
+            part_mode,
             pred,
             pb_w,
             ref_poc0,
@@ -620,11 +623,12 @@ fn build_cus_for_ctb(
             tu_info,
             tu_w,
             min_tu_size,
+            window,
             tus_arena,
         );
 
         cus_arena.push(CodingUnit {
-            rect: cu_rect,
+            rect: visible,
             depth,
             qp,
             pred,
@@ -653,6 +657,7 @@ fn build_cus_for_ctb(
 fn build_pus_into(
     out: &mut Vec<PredictionUnit>,
     cu: Rect,
+    window: CropWindow,
     part_mode: u16,
     pred: PredMode,
     pb_w: usize,
@@ -722,6 +727,9 @@ fn build_pus_into(
     };
 
     for &pu_rect in &pu_rects[..n_pus] {
+        let Some(rect) = window.clip(pu_rect) else {
+            continue;
+        };
         out.push({
             // Sample the PB grid at the PU's top-left unit.
             let pb_col = pu_rect.x as usize / pb_unit as usize;
@@ -741,7 +749,7 @@ fn build_pus_into(
                         0
                     };
                     PredictionUnit {
-                        rect: pu_rect,
+                        rect,
                         intra: Some(IntraInfo {
                             luma_mode,
                             chroma_mode: chroma_raw,
@@ -774,7 +782,7 @@ fn build_pus_into(
                     };
 
                     PredictionUnit {
-                        rect: pu_rect,
+                        rect,
                         inter: Some(InterInfo {
                             mv: [mv0, mv1],
                             mvd: [None, None],
@@ -797,7 +805,7 @@ fn build_pus_into(
                     }
                 }
                 PredMode::Direct | PredMode::Pcm => PredictionUnit {
-                    rect: pu_rect,
+                    rect,
                     inter: None,
                     intra: None,
                 },
@@ -823,6 +831,7 @@ fn collect_tus(
     tu_info: &[u8],
     tu_w: usize,
     min_tu_size: u32,
+    window: CropWindow,
     out: &mut Vec<TransformUnit>,
 ) {
     // Look up the top-left min-TU of this block.
@@ -846,22 +855,24 @@ fn collect_tus(
                 tu_info,
                 tu_w,
                 min_tu_size,
+                window,
                 out,
             );
         }
     } else {
-        out.push(TransformUnit {
-            rect: Rect {
-                x: x as u16,
-                y: y as u16,
-                w: size as u16,
-                h: size as u16,
-            },
+        let visible = window.clip(Rect {
+            x: x as u16,
+            y: y as u16,
+            w: size as u16,
+            h: size as u16,
+        });
+        out.extend(visible.map(|rect| TransformUnit {
+            rect,
             depth,
             cbf_luma: nonzero,
             // libde265 internals don't expose chroma coded-block flags.
             cbf_cb: None,
             cbf_cr: None,
-        });
+        }));
     }
 }

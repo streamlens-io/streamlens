@@ -160,7 +160,7 @@ impl App {
         let a = &self.frame.as_ref()?.analysis;
         let unit = if a.superblock_size == 16 { "MB" } else { "CTU" };
         let s = a.superblock_size.max(1);
-        Some((unit, x as u32 / s, y as u32 / s))
+        Some((unit, (a.crop_x + x as u32) / s, (a.crop_y + y as u32) / s))
     }
 
     fn info_pane(&self) -> Element<'_, Message> {

@@ -1,0 +1,50 @@
+From 0ac09796c288557ae2204ce82ed0981b59a828a1 Mon Sep 17 00:00:00 2001
+From: Axel Tobieson <ax2070to-s@student.lu.se>
+Date: Wed, 23 Dec 2026 17:16:26 +0100
+Subject: [PATCH] Export the position of the conformance window
+
+- de265_internals: the block grids start at the coded origin, the picture at
+  the conformance window, so the reader needs the offset between them.
+---
+ libde265/de265_internals.cc | 9 +++++++++
+ libde265/de265_internals.h  | 7 +++++++
+ 2 files changed, 16 insertions(+)
+
+diff --git a/libde265/de265_internals.cc b/libde265/de265_internals.cc
+index 79926f9..45839cf 100644
+--- a/libde265/de265_internals.cc
++++ b/libde265/de265_internals.cc
+@@ -197,3 +197,12 @@ LIBDE265_API int de265_internals_get_image_poc(const struct de265_image* img)
+ {
+   return img->PicOrderCntVal;
+ }
++
++
++LIBDE265_API void de265_internals_get_conformance_window_offset(const struct de265_image* img,
++                                                                int* x, int* y)
++{
++  const seq_parameter_set& sps = img->get_sps();
++  *x = sps.conf_win_left_offset * sps.SubWidthC;
++  *y = sps.conf_win_top_offset  * sps.SubHeightC;
++}
+diff --git a/libde265/de265_internals.h b/libde265/de265_internals.h
+index 9407002..39d15af 100644
+--- a/libde265/de265_internals.h
++++ b/libde265/de265_internals.h
+@@ -162,6 +162,13 @@ LIBDE265_API void de265_internals_get_CTB_bits(const struct de265_image* img,
+  */
+ LIBDE265_API int de265_internals_get_image_poc(const struct de265_image* img);
+ 
++/*
++ * Position of the output picture (the conformance window) in the coded one,
++ * in luma samples.
++ */
++LIBDE265_API void de265_internals_get_conformance_window_offset(const struct de265_image* img,
++                                                                int* x, int* y);
++
+ /*
+  * TU grid layout (log2UnitSize = Log2MinTrafoSize).
+  */
+-- 
+2.39.5 (Apple Git-154)
+
