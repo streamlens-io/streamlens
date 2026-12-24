@@ -5,7 +5,7 @@ use crate::h264::parse_scaling_list;
 use crate::Error;
 
 /// HRD parameters (Annex E.1.2). Shared shape with the buffer analyzer.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct HrdParams {
     pub cpb_cnt: u32,
     pub bit_rate_scale: u8,
@@ -31,7 +31,7 @@ impl HrdParams {
 }
 
 /// VUI parameters (Annex E.1.1); only fields the app consumes are kept.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Vui {
     pub timing_info: Option<TimingInfo>,
     pub nal_hrd: Option<HrdParams>,
@@ -46,7 +46,7 @@ pub struct Vui {
     pub matrix_coefficients: u8,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimingInfo {
     pub num_units_in_tick: u32,
     pub time_scale: u32,
@@ -54,7 +54,7 @@ pub struct TimingInfo {
 }
 
 /// Picture order count config (from pic_order_cnt_type).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PocType {
     Type0 {
         log2_max_pic_order_cnt_lsb: u8,
@@ -68,7 +68,7 @@ pub enum PocType {
     Type2,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Sps {
     pub profile_idc: u8,
     pub constraint_set_flags: u8,

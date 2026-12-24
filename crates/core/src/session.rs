@@ -99,7 +99,7 @@ impl Session {
         reader.seek(decode_index)?;
         let au = reader.next_au()?;
         let analyzer = self.analyzer.lock().unwrap_or_else(|e| e.into_inner());
-        let mut nals = analyzer.record_au(&au.data);
+        let mut nals = analyzer.record_au(decode_index, &au.data);
         // Parameter sets the index inserted for decoding are not in the file.
         let index = self.index.get();
         if let Some(summary) = index.analysis.get(decode_index as usize) {

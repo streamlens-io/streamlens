@@ -4,53 +4,26 @@
 //! PicOrderCntMsb is derived from the previous Tid0 picture.
 //! For IRAP with NoRaslOutputFlag, msb resets to 0.
 
-use crate::h265::NalType;
-
 #[derive(Debug, Default)]
 pub struct PocState {
     /// POC MSB of the previous temporal-id-0, non-RASL, non-RADL picture.
     prev_poc_msb: i32,
     /// POC LSB of that same picture.
     prev_poc_lsb: i32,
-    /// Whether we have seen any non-IRAP picture yet (for CRA NoRasl handling).
-    seen_non_irap: bool,
 }
 
 impl PocState {
     /// Compute PicOrderCntVal for a picture given its slice header LSB.
     ///
-    /// `is_first_in_stream` should be true for the very first access unit,
-    /// which starts a new CVS and triggers NoRaslOutputFlag=1 for CRA.
-    pub fn compute(&mut self, nal_type: NalType, poc_lsb: u32, log2_max_poc_lsb: u8) -> i32 {
+    /// `no_rasl_output` is NoRaslOutputFlag: the picture is an IRAP picture
+    /// that starts a new coded video sequence.
+    pub fn compute(&mut self, no_rasl_output: bool, poc_lsb: u32, log2_max_poc_lsb: u8) -> i32 {
         let max_poc_lsb = 1i32 << log2_max_poc_lsb;
         let lsb = poc_lsb as i32;
 
-        // 8.3.1: NoRaslOutputFlag = 1 for IDR, BLA, or first CRA in stream.
-        let no_rasl = nal_type.is_idr()
-            || matches!(
-                nal_type,
-                NalType::BlaWLp | NalType::BlaWRadl | NalType::BlaNLp
-            )
-            || (nal_type == NalType::Cra && !self.seen_non_irap);
-
-        if nal_type.is_idr() {
-            // IDR: POC = 0.
-            // (We don't update prev_poc here; it is reset by noRasl below.)
-            self.prev_poc_msb = 0;
-            self.prev_poc_lsb = 0;
-            self.seen_non_irap = false;
-            return 0;
-        }
-
-        if no_rasl {
-            // BLA or first CRA: msb forced to 0.
-            let poc = lsb; // msb=0
-            self.prev_poc_msb = 0;
-            self.prev_poc_lsb = lsb;
-            if !nal_type.is_irap() {
-                self.seen_non_irap = true;
-            }
-            return poc;
+        if no_rasl_output {
+            // MSB is 0; the LSB of an IDR picture is inferred to be 0.
+            return lsb;
         }
 
         // Normal MSB derivation (8.3.1).
@@ -61,18 +34,7 @@ impl PocState {
         } else {
             self.prev_poc_msb
         };
-
-        let poc = msb + lsb;
-
-        // Update prevTid0Pic: pictures with temporal_id == 0 that are not RASL/RADL
-        // and not sub-layer non-reference (trailing non-ref).
-        // The caller calls update_prev_tid0 separately when appropriate.
-
-        if !nal_type.is_irap() {
-            self.seen_non_irap = true;
-        }
-
-        poc
+        msb + lsb
     }
 
     /// Call after compute() for pictures that qualify as prevTid0Pic:

@@ -23,6 +23,9 @@ pub struct AccessUnit<'a> {
     pub duration_ns: Option<i64>,
     /// The container marks this packet as a random access point.
     pub keyframe: bool,
+    /// Why the packet is not complete (the file is cut off or damaged); `data`
+    /// has only the NALs before the damage.
+    pub damage: Option<Error>,
     /// The parameter sets change here: they replace [`Demuxer::config_nals`]
     /// from this access unit on, which does not have them.
     pub new_config_nals: Option<&'a [u8]>,
@@ -241,15 +244,20 @@ impl Demuxer {
                     let extradata = std::slice::from_raw_parts(extradata, size);
                     self.length_prefixed = annexb::parse_config(self.codec, extradata)?;
                 }
-                if let Some(lp) = &self.length_prefixed {
-                    annexb::convert_sample(packet, lp.length_size, &mut self.buf)?;
-                }
-                return Ok(Some(self.access_unit(packet, new_config)));
+                let damage = self.length_prefixed.as_ref().and_then(|lp| {
+                    annexb::convert_sample(packet, lp.length_size, &mut self.buf).err()
+                });
+                return Ok(Some(self.access_unit(packet, damage, new_config)));
             }
         }
     }
 
-    unsafe fn access_unit<'a>(&'a self, packet: &'a [u8], new_config: bool) -> AccessUnit<'a> {
+    unsafe fn access_unit<'a>(
+        &'a self,
+        packet: &'a [u8],
+        damage: Option<Error>,
+        new_config: bool,
+    ) -> AccessUnit<'a> {
         let p = &*self.pkt;
         let data = if self.length_prefixed.is_some() {
             &self.buf[..]
@@ -265,6 +273,7 @@ impl Demuxer {
             dts_ns: ns(p.dts),
             duration_ns: (p.duration > 0).then(|| to_ns(p.duration, self.time_base)),
             keyframe: p.flags & AV_PKT_FLAG_KEY as i32 != 0,
+            damage,
             new_config_nals: new_config.then(|| self.config_nals()),
             progress: if self.file_size > 0 && p.pos >= 0 {
                 Some((p.pos as f64 / self.file_size as f64) as f32)

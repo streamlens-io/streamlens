@@ -219,6 +219,8 @@ pub struct FrameAnalysis {
     pub cus: Vec<CodingUnit>,
     pub pus: Vec<PredictionUnit>,
     pub tus: Vec<TransformUnit>,
+    /// The decoder can capture the stages of video in this format.
+    pub stages_supported: bool,
     pub stages: StagePlanes,
 }
 

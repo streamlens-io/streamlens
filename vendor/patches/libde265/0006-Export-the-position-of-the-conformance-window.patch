@@ -1,7 +1,7 @@
-From 0ac09796c288557ae2204ce82ed0981b59a828a1 Mon Sep 17 00:00:00 2001
+From f8fdebee4daf962b5147c4c3ec217213ea1ed701 Mon Sep 17 00:00:00 2001
 From: Axel Tobieson <ax2070to-s@student.lu.se>
 Date: Wed, 23 Dec 2026 17:16:26 +0100
-Subject: [PATCH] Export the position of the conformance window
+Subject: [PATCH 6/6] Export the position of the conformance window
 
 - de265_internals: the block grids start at the coded origin, the picture at
   the conformance window, so the reader needs the offset between them.

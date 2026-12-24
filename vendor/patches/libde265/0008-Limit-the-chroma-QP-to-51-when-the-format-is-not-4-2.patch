@@ -1,0 +1,28 @@
+From b0f42b832249bd52e4c130115a912a00ee430ce7 Mon Sep 17 00:00:00 2001
+From: Axel Tobieson <ax2070to-s@student.lu.se>
+Date: Thu, 24 Dec 2026 15:11:30 +0100
+Subject: [PATCH] Limit the chroma QP to 51 when the format is not 4:2:0
+
+QpC is Min(qPi, 51) if ChromaArrayType is not 1 (8.6.1).
+---
+ libde265/transform.cc | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/libde265/transform.cc b/libde265/transform.cc
+index 66811a8..d4ea5c7 100644
+--- a/libde265/transform.cc
++++ b/libde265/transform.cc
+@@ -164,8 +164,8 @@ void decode_quantization_parameters(thread_context* tctx, int xC,int yC,
+     qPCr = table8_22(qPiCr);
+   }
+   else {
+-    qPCb = qPiCb;
+-    qPCr = qPiCr;
++    qPCb = std::min(qPiCb, 51);
++    qPCr = std::min(qPiCr, 51);
+   }
+ 
+   //printf("q: %d %d\n",qPiCb, qPCb);
+-- 
+2.39.5 (Apple Git-154)
+

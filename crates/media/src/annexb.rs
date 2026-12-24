@@ -75,7 +75,8 @@ pub(crate) fn parse_config(
 }
 
 /// Rewrites one length-prefixed sample as Annex B into `out` (cleared
-/// first): each NAL length field becomes a 4-byte start code.
+/// first): each NAL length field becomes a 4-byte start code. After an error
+/// `out` has the complete NALs in front of the damage.
 pub(crate) fn convert_sample(
     sample: &[u8],
     length_size: usize,
@@ -157,9 +158,11 @@ mod tests {
     }
 
     #[test]
-    fn rejects_overlong_nal() {
+    fn keeps_the_nals_before_an_overlong_one() {
         let mut out = Vec::new();
-        assert!(convert_sample(&[0, 0, 0, 9, 0x65], 4, &mut out).is_err());
+        let sample = [0, 0, 0, 1, 0x06, 0, 0, 0, 9, 0x65];
+        assert!(convert_sample(&sample, 4, &mut out).is_err());
+        assert_eq!(out, [0, 0, 0, 1, 0x06]);
         assert!(convert_sample(&[0, 0], 4, &mut out).is_err());
     }
 

@@ -3,7 +3,7 @@
 use crate::bitread::{BitReader, FieldSink};
 use crate::Error;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Pps {
     pub pps_pic_parameter_set_id: u32,
     pub pps_seq_parameter_set_id: u32,
