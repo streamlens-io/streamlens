@@ -501,5 +501,6 @@ fn decodes_after_a_change_of_the_parameter_sets() {
         let frame = session.frame(i as u32).unwrap();
         assert!(frame.image.planes == *planes, "frame {i}");
     }
-    std::fs::remove_file(&path).unwrap();
+    // Windows refuses while the decoder thread has the file open.
+    std::fs::remove_file(&path).ok();
 }
