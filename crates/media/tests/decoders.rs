@@ -893,6 +893,29 @@ fn h265_rotated_transform_skip_matches_ffmpeg() {
     std::fs::remove_file(path).expect("remove stream");
 }
 
+/// The SPS of this stream declares one temporal sub-layer. Some cameras do
+/// the same and still send pictures with a higher TemporalId.
+#[test]
+fn h265_undeclared_temporal_layers_match_ffmpeg() {
+    let mut stream = std::fs::read(fixture("hevc_8bit.265")).expect("read fixture");
+    let slices: Vec<usize> = stream
+        .windows(5)
+        .enumerate()
+        .filter(|(_, w)| w[..3] == [0, 0, 1] && w[3] >> 1 < 16)
+        .map(|(at, _)| at + 4)
+        .collect();
+    assert!(slices.len() > 2);
+    for &second_header_byte in slices.iter().skip(1).step_by(2) {
+        assert_eq!(stream[second_header_byte], 1, "TemporalId 0 in layer 0");
+        stream[second_header_byte] = 2;
+    }
+
+    let path = std::env::temp_dir().join(format!("streamlens-layers-{}.265", std::process::id()));
+    std::fs::write(&path, stream).expect("write stream");
+    assert_pixels_match_ffmpeg(path.to_str().unwrap(), "yuv420p");
+    std::fs::remove_file(path).expect("remove stream");
+}
+
 // ─── H.265 stage planes and internals tests ────────────────────────────────────
 
 #[test]

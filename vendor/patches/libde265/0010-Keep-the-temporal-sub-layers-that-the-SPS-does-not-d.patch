@@ -1,0 +1,31 @@
+From 3414d80a3173ae875a71c755e8f286a1a77e1521 Mon Sep 17 00:00:00 2001
+From: Axel Tobieson <ax2070to-s@student.lu.se>
+Date: Thu, 24 Dec 2026 22:07:25 +0100
+Subject: [PATCH] Keep the temporal sub-layers that the SPS does not declare
+
+Some cameras declare one sub-layer and send pictures with a higher
+TemporalId. All these pictures were dropped.
+---
+ libde265/decctx.cc | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/libde265/decctx.cc b/libde265/decctx.cc
+index 51d4613..57d4932 100644
+--- a/libde265/decctx.cc
++++ b/libde265/decctx.cc
+@@ -1202,7 +1202,11 @@ de265_error decoder_context::decode_NAL(std::unique_ptr<NAL_unit> nal)
+ 
+   //printf("hTid: %d\n", current_HighestTid);
+ 
+-  if (nal_hdr.nuh_temporal_id > current_HighestTid) {
++  // Some cameras send more sub-layers than sps_max_sub_layers_minus1 declares.
++  // Keep those, unless a lower sub-layer is selected.
++
++  if (nal_hdr.nuh_temporal_id > current_HighestTid &&
++      current_HighestTid < get_highest_TID()) {
+     nal_parser.free_NAL_unit(std::move(nal));
+     return DE265_OK;
+   }
+-- 
+2.39.5 (Apple Git-154)
+
