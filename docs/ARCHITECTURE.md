@@ -147,7 +147,9 @@ records and stage planes); the H.264 decoder uses auto frame threading
 - `cache.rs` — the decoded frames in a window around the playhead: N ahead
   and M behind in decode order (Settings dialog; default 128/64).
 - `playback.rs` — the paced **playback engine** used by both the app worker
-  and the benchmarks: pre-buffers on start, then during each frame-interval
+  and the benchmarks: waits between frames as long as their timestamps say
+  (the SPS frame rate counts only for streams without timestamps),
+  pre-buffers on start, then during each frame-interval
   gap decodes ahead (cost-predicted per keyframe/non-keyframe EMA) so
   I-frame spikes land off the deadline. Never skips frames — decode-bound
   streams degrade to smooth slow-motion. `measure_playback()` returns

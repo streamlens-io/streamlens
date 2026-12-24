@@ -9,7 +9,7 @@ use std::sync::Arc;
 use iced::futures::channel::mpsc as iced_mpsc;
 use iced::futures::{SinkExt, Stream, StreamExt};
 use streamlens_core::{
-    CacheWindow, DecodedFrame, Playback, Session, Source, StreamIndex, Sweep, SweepFrame,
+    CacheWindow, DecodedFrame, Playback, Session, Source, Step, StreamIndex, Sweep, SweepFrame,
 };
 
 /// Commands from the UI to the worker.
@@ -162,8 +162,9 @@ impl Worker {
         // Playback: emit the next due frame.
         if let (Some(s), Some(p)) = (self.session.as_mut(), self.play.as_mut()) {
             let event = match p.step(s) {
-                Ok(Some(frame)) => Event::Frame(frame),
-                Ok(None) | Err(_) => {
+                Ok(Step::Frame(frame)) => Event::Frame(frame),
+                Ok(Step::Waiting) => return true,
+                Ok(Step::End) | Err(_) => {
                     self.play = None;
                     self.set_sweep_paused(false);
                     Event::PlayEnded
