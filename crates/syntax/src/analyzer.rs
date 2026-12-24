@@ -71,10 +71,10 @@ pub trait AuAnalyzer: Send {
     fn parameter_sets_to_insert(&self, au: &[u8], summary: &mut AuSummary) -> Option<Insertion>;
 
     /// Re-parses one AU with field recording for the Headers panel, using
-    /// the current parameter-set state. Bit offsets in the trees are
+    /// the parameter sets as they were at `decode_index`. Bit offsets in the trees are
     /// RBSP-relative to each NAL.
-    fn record_au(&self, au: &[u8]) -> Vec<RecordedNal> {
-        let _ = au;
+    fn record_au(&self, decode_index: u32, au: &[u8]) -> Vec<RecordedNal> {
+        let _ = (decode_index, au);
         Vec::new()
     }
 }
@@ -108,6 +108,37 @@ pub struct StreamProps {
     pub bit_depth: u8,
     pub chroma_format: String,
     pub frame_rate: Option<(u32, u32)>,
+}
+
+/// The values of something that changes along the stream, each with the
+/// decode index from which it is valid.
+pub(crate) struct Versions<T>(Vec<(u32, T)>);
+
+impl<T> Default for Versions<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<T: PartialEq> Versions<T> {
+    pub fn set(&mut self, decode_index: u32, value: T) {
+        if self.latest() == Some(&value) {
+            return;
+        }
+        if self.0.last().is_some_and(|(from, _)| *from == decode_index) {
+            self.0.pop();
+        }
+        self.0.push((decode_index, value));
+    }
+
+    pub fn latest(&self) -> Option<&T> {
+        self.0.last().map(|(_, value)| value)
+    }
+
+    pub fn at(&self, decode_index: u32) -> Option<&T> {
+        let after = self.0.partition_point(|(from, _)| *from <= decode_index);
+        self.0.get(after.saturating_sub(1)).map(|(_, value)| value)
+    }
 }
 
 /// Raw parameter-set NALs seen so far, for re-insertion before keyframes.

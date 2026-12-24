@@ -5,7 +5,7 @@ use crate::h265::ptl::{parse_ptl, ProfileTierLevel};
 use crate::Error;
 
 /// HRD parameters (E.2.2).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct HrdParams {
     pub nal_hrd_parameters_present: bool,
     pub vcl_hrd_parameters_present: bool,
@@ -21,7 +21,7 @@ pub struct HrdParams {
 }
 
 /// One decoded short-term reference picture set (resolved delta POCs from current).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ShortTermRefPicSet {
     /// Negative delta POCs (past pictures). delta_poc_s0[0] is closest (e.g. -1).
     pub delta_poc_s0: Vec<i32>,
@@ -40,7 +40,7 @@ impl ShortTermRefPicSet {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Vui {
     pub timing_info: Option<TimingInfo>,
     pub hrd: Option<HrdParams>,
@@ -52,13 +52,13 @@ pub struct Vui {
     pub matrix_coefficients: u8,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimingInfo {
     pub num_units_in_tick: u32,
     pub time_scale: u32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Sps {
     pub sps_video_parameter_set_id: u8,
     pub max_sub_layers: u8,
