@@ -26,10 +26,13 @@ pub struct FrameRecord {
     /// Position in display order, 0-based. Filled once the reorder window
     /// around this frame is complete.
     pub display_index: u32,
-    /// Size of this frame in the analyzed file: the container packet as
+    /// Size of this frame in the analyzed file: its container packets as
     /// stored (what the frame costs in bitrate there).
     pub size_bytes: u32,
-    /// Byte position of the frame's packet in the analyzed file.
+    /// Size of the packet at `file_offset`: less than `size_bytes` when the
+    /// second field of the frame is a packet of its own.
+    pub first_packet_bytes: u32,
+    /// Byte position of the frame's first packet in the analyzed file.
     pub file_offset: u64,
     pub frame_type: FrameType,
     /// Random access point (IDR / CRA / BLA, or recovery point).

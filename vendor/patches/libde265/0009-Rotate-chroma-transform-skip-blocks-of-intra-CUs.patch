@@ -1,0 +1,41 @@
+From c2aa502c9b8c66ce2726c96eaf8646e19a5246e7 Mon Sep 17 00:00:00 2001
+From: Axel Tobieson <ax2070to-s@student.lu.se>
+Date: Thu, 24 Dec 2026 15:11:30 +0100
+Subject: [PATCH] Rotate chroma transform-skip blocks of intra CUs
+
+The prediction mode was read at the chroma position, which is another CU
+in 4:2:0 and 4:2:2.
+---
+ libde265/transform.cc | 7 ++-----
+ 1 file changed, 2 insertions(+), 5 deletions(-)
+
+diff --git a/libde265/transform.cc b/libde265/transform.cc
+index d4ea5c7..029c510 100644
+--- a/libde265/transform.cc
++++ b/libde265/transform.cc
+@@ -412,12 +412,9 @@ void scale_coefficients_internal(thread_context* tctx,
+   // can optimize away a lot of code for 8-bit pixels.
+   const int bit_depth = ((sizeof(pixel_t)==1) ? 8 : sps.get_bit_depth(cIdx));
+ 
+-  //assert(intra == (tctx->img->get_pred_mode(xT,yT)==MODE_INTRA));
+-  int cuPredModeIntra = (tctx->img->get_pred_mode(xT,yT)==MODE_INTRA);
+-
+   bool rotateCoeffs = (sps.range_extension.transform_skip_rotation_enabled_flag &&
+                        nT == 4 &&
+-                       cuPredModeIntra);
++                       intra);
+ 
+   if (tctx->cu_transquant_bypass_flag) {
+ 
+@@ -606,7 +603,7 @@ void scale_coefficients_internal(thread_context* tctx,
+       int trType;
+ 
+       //if (nT==4 && cIdx==0 && tctx->img->get_pred_mode(xT,yT)==MODE_INTRA) {
+-      if (nT==4 && cIdx==0 && cuPredModeIntra) {
++      if (nT==4 && cIdx==0 && intra) {
+         trType=1;
+       }
+       else {
+-- 
+2.39.5 (Apple Git-154)
+

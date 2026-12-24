@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use streamlens_media::{Demuxer, Source};
-use streamlens_syntax::analyzer::StreamProps;
+use streamlens_media::{AccessUnit, Demuxer, Source};
+use streamlens_syntax::analyzer::{NalSummary, StreamProps};
 use streamlens_syntax::diag::{Diagnostics, Severity};
 use streamlens_syntax::h264::H264Analyzer;
 use streamlens_syntax::h265::H265Analyzer;
@@ -217,8 +217,13 @@ fn run_pass(
         // Packets without a picture (parameter sets only) are no frame;
         // the source reader passes them on with the next one.
         let Some(mut summary) = a.analyze(analyzed, au.data, &mut builder.diags) else {
+            builder.read.add(&au);
             continue;
         };
+        if summary.second_field {
+            builder.add_second_field(summary, &au);
+            continue;
+        }
         let file_offset = au
             .file_offset
             .ok_or_else(|| Error::Pipeline("the container reports no packet positions".into()))?;
@@ -230,6 +235,7 @@ fn run_pass(
             decode_index: analyzed,
             display_index: analyzed, // assigned when published
             size_bytes: au.coded_size,
+            first_packet_bytes: au.coded_size,
             file_offset,
             frame_type: summary.frame_type,
             is_keyframe: summary.is_keyframe,
@@ -243,6 +249,10 @@ fn run_pass(
             slice_qp: summary.slice_qp.clamp(i8::MIN as i32, i8::MAX as i32) as i8,
             slice_count: summary.slice_count,
             ref_frames: summary.ref_frames.clone(),
+        };
+        builder.read = ReadBytes {
+            coded: au.coded_size,
+            data: au.data.len() + insertion.as_ref().map_or(0, |i| i.bytes.len()),
         };
         builder.push(frame, summary, insertion.map(|i| (i.at, i.bytes)));
         analyzed += 1;
@@ -272,6 +282,21 @@ fn run_pass(
 
 type Pending = (FrameRecord, AuSummary, u32);
 
+/// Bytes read since the start of the last frame: as stored in the file, and
+/// as Annex B with the insertion.
+#[derive(Default)]
+struct ReadBytes {
+    coded: u32,
+    data: usize,
+}
+
+impl ReadBytes {
+    fn add(&mut self, au: &AccessUnit<'_>) {
+        self.coded += au.coded_size;
+        self.data += au.data.len();
+    }
+}
+
 /// Collects frames and moves them into the published lists at clean cuts.
 struct Builder {
     codec: Codec,
@@ -284,15 +309,16 @@ struct Builder {
     display_to_decode: Chunked<u32>,
     insertions: HashMap<u32, ParamInsertion>,
     diags: Diagnostics,
-    /// Frames analyzed but not published yet, with their IDR period.
+    /// Frames analyzed but not published yet, with their POC period.
     pending: Vec<Pending>,
+    read: ReadBytes,
     period: u32,
     /// Insertions repeat the same parameter sets; share the bytes.
     last_block: Option<Arc<[u8]>>,
     stats: StatsAcc,
 }
 
-/// Display order: by IDR period, then POC, decode order breaking ties.
+/// Display order: by POC period, then POC, decode order breaking ties.
 fn display_key(p: &Pending) -> (u32, i32, u32) {
     (p.2, p.0.poc, p.0.decode_index)
 }
@@ -311,6 +337,7 @@ impl Builder {
             insertions: HashMap::new(),
             diags: Diagnostics::default(),
             pending: Vec::new(),
+            read: ReadBytes::default(),
             period: 0,
             last_block: None,
             stats: StatsAcc::default(),
@@ -323,7 +350,7 @@ impl Builder {
         summary: AuSummary,
         insertion: Option<(usize, Vec<u8>)>,
     ) {
-        if frame.is_idr && frame.decode_index != 0 {
+        if summary.restarts_poc && frame.decode_index != 0 {
             self.period += 1;
         }
         if let Some((at, bytes)) = insertion {
@@ -341,6 +368,24 @@ impl Builder {
             );
         }
         self.pending.push((frame, summary, self.period));
+    }
+
+    /// Adds an access unit to the last frame, which is still pending (see
+    /// [`PUBLISH_LAG`]).
+    fn add_second_field(&mut self, field: AuSummary, au: &AccessUnit<'_>) {
+        let start = self.read.data;
+        self.read.add(au);
+        let (frame, summary, _) = self.pending.last_mut().expect("a first field");
+        frame.size_bytes = self.read.coded;
+        frame.duration = frame.duration.zip(au.duration_ns).map(|(a, b)| a + b);
+        frame.slice_count += field.slice_count;
+        summary.slice_count += field.slice_count;
+        summary
+            .nals
+            .extend(field.nals.into_iter().map(|nal| NalSummary {
+                offset: start + nal.offset,
+                ..nal
+            }));
     }
 
     /// The largest number of pending frames that can be published: a cut is
@@ -497,7 +542,7 @@ impl StatsAcc {
         StreamStats {
             type_counts: self.type_counts,
             type_bytes: self.type_bytes,
-            keyframe_distance: (n > 0).then(|| (min, sum as f32 / n as f32, max)),
+            keyframe_distance: (n > 0).then_some((min, sum as f32 / n as f32, max)),
         }
     }
 

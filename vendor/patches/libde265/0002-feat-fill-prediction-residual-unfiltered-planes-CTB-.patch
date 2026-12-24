@@ -1,7 +1,7 @@
-From 283bf10af711b17ce0453f4d01fe869c7f2aaf53 Mon Sep 17 00:00:00 2001
+From bc34d0a133f859dc2590a545aaaf4d630ed9cd2a Mon Sep 17 00:00:00 2001
 From: Axel Tobieson <axel.tobieson@spiideo.com>
 Date: Tue, 7 Jul 2026 13:55:42 +0200
-Subject: [PATCH 2/3] feat: fill prediction/residual/unfiltered planes + CTB
+Subject: [PATCH 2/6] feat: fill prediction/residual/unfiltered planes + CTB
  bits + POC getter
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
@@ -37,7 +37,7 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
  8 files changed, 167 insertions(+), 14 deletions(-)
 
 diff --git a/libde265/de265_internals.cc b/libde265/de265_internals.cc
-index 93c13993..79926f91 100644
+index 93c1399..79926f9 100644
 --- a/libde265/de265_internals.cc
 +++ b/libde265/de265_internals.cc
 @@ -27,6 +27,7 @@
@@ -93,7 +93,7 @@ index 93c13993..79926f91 100644
 +  return img->PicOrderCntVal;
 +}
 diff --git a/libde265/de265_internals.h b/libde265/de265_internals.h
-index 0af63305..9407002b 100644
+index 0af6330..9407002 100644
 --- a/libde265/de265_internals.h
 +++ b/libde265/de265_internals.h
 @@ -35,7 +35,14 @@ extern "C" {
@@ -134,10 +134,10 @@ index 0af63305..9407002b 100644
   * TU grid layout (log2UnitSize = Log2MinTrafoSize).
   */
 diff --git a/libde265/decctx.cc b/libde265/decctx.cc
-index 34ee2e61..0a1c1d4a 100644
+index 424b59c..51d4613 100644
 --- a/libde265/decctx.cc
 +++ b/libde265/decctx.cc
-@@ -622,6 +622,24 @@ de265_error decoder_context::decode_some(bool* did_work)
+@@ -679,6 +679,24 @@ de265_error decoder_context::decode_some(bool* did_work)
  
  
  
@@ -163,10 +163,10 @@ index 34ee2e61..0a1c1d4a 100644
  
      if (img->decctx->num_worker_threads)
 diff --git a/libde265/decctx.h b/libde265/decctx.h
-index 964e6d65..a7a25ff4 100644
+index 490871d..d59045e 100644
 --- a/libde265/decctx.h
 +++ b/libde265/decctx.h
-@@ -360,6 +360,7 @@ class decoder_context : public base_context {
+@@ -374,6 +374,7 @@ class decoder_context : public base_context {
    bool param_internals_save_prediction = false;
    bool param_internals_save_residual   = false;
    bool param_internals_save_tr_coeff  = false;
@@ -175,10 +175,10 @@ index 964e6d65..a7a25ff4 100644
    de265_security_limits param_security_limits = {
      1,                // version
 diff --git a/libde265/image.cc b/libde265/image.cc
-index 765d0dc4..843889d6 100644
+index 6bd686a..f34377e 100644
 --- a/libde265/image.cc
 +++ b/libde265/image.cc
-@@ -194,7 +194,8 @@ void de265_image::set_image_plane(int cIdx, uint8_t* mem, ptrdiff_t stride, void
+@@ -196,7 +196,8 @@ void de265_image::set_image_plane(int cIdx, uint8_t* mem, ptrdiff_t stride, void
  }
  
  
@@ -188,7 +188,7 @@ index 765d0dc4..843889d6 100644
  {
    // luma: stride * height bytes (already set from main allocation)
    size_t luma_bytes   = static_cast<size_t>(stride)        * height        * ((BitDepth_Y+7)/8) + MEMORY_PADDING;
-@@ -206,10 +207,14 @@ void de265_image::alloc_internals_planes(bool save_prediction, bool save_residua
+@@ -208,10 +209,14 @@ void de265_image::alloc_internals_planes(bool save_prediction, bool save_residua
      uint8_t** raw;
      uint8_t** confwin;
      bool       enabled;
@@ -207,7 +207,7 @@ index 765d0dc4..843889d6 100644
    };
  
    // conformance window offsets (pixel units per channel)
-@@ -223,13 +228,13 @@ void de265_image::alloc_internals_planes(bool save_prediction, bool save_residua
+@@ -225,13 +230,13 @@ void de265_image::alloc_internals_planes(bool save_prediction, bool save_residua
        continue;
      }
      s.raw[0] = static_cast<uint8_t*>(ALLOC_ALIGNED_16(luma_bytes));
@@ -224,7 +224,7 @@ index 765d0dc4..843889d6 100644
      } else {
        s.raw[1] = nullptr;
        s.raw[2] = nullptr;
-@@ -250,6 +255,14 @@ void de265_image::alloc_internals_planes(bool save_prediction, bool save_residua
+@@ -252,6 +257,14 @@ void de265_image::alloc_internals_planes(bool save_prediction, bool save_residua
          s.confwin[c] = nullptr;
      }
    }
@@ -239,7 +239,7 @@ index 765d0dc4..843889d6 100644
  }
  
  
-@@ -259,13 +272,18 @@ void de265_image::release_internals_planes()
+@@ -261,13 +274,18 @@ void de265_image::release_internals_planes()
      FREE_ALIGNED(pixels_prediction[c]);
      FREE_ALIGNED(pixels_residual[c]);
      FREE_ALIGNED(pixels_tr_coeff[c]);
@@ -258,7 +258,7 @@ index 765d0dc4..843889d6 100644
  }
  
  
-@@ -521,11 +539,14 @@ de265_error de265_image::alloc_image(int w,int h, enum de265_chroma c,
+@@ -523,11 +541,14 @@ de265_error de265_image::alloc_image(int w,int h, enum de265_chroma c,
    if (decctx &&
        (decctx->param_internals_save_prediction ||
         decctx->param_internals_save_residual   ||
@@ -276,10 +276,10 @@ index 765d0dc4..843889d6 100644
  
    return DE265_OK;
 diff --git a/libde265/image.h b/libde265/image.h
-index 1c225f59..4d203450 100644
+index 09ead89..a45798e 100644
 --- a/libde265/image.h
 +++ b/libde265/image.h
-@@ -359,6 +359,14 @@ public:
+@@ -360,6 +360,14 @@ public:
    uint8_t* pixels_tr_coeff[3]           = { nullptr, nullptr, nullptr };
    uint8_t* pixels_confwin_tr_coeff[3]   = { nullptr, nullptr, nullptr };
  
@@ -294,7 +294,7 @@ index 1c225f59..4d203450 100644
    // --- decoding info ---
  
    // If PicOutputFlag==false && PicState==UnusedForReference, image buffer is free.
-@@ -866,9 +874,11 @@ public:
+@@ -868,9 +876,11 @@ public:
  
    // --- internals analytics (streamlens port) ---
  
@@ -310,10 +310,10 @@ index 1c225f59..4d203450 100644
    // Release internals planes (called from release()).
    void release_internals_planes();
 diff --git a/libde265/slice.cc b/libde265/slice.cc
-index c46919ed..e05b36de 100644
+index e65bdbc..a8cd0e9 100644
 --- a/libde265/slice.cc
 +++ b/libde265/slice.cc
-@@ -4803,8 +4803,20 @@ enum DecodeResult decode_substream(thread_context* tctx,
+@@ -4836,8 +4836,20 @@ enum DecodeResult decode_substream(thread_context* tctx,
        return Decode_Error;
      }
  
@@ -335,7 +335,7 @@ index c46919ed..e05b36de 100644
      // save CABAC-model for WPP (except in last CTB row)
  
 diff --git a/libde265/transform.cc b/libde265/transform.cc
-index 4d832eb9..56d6a7eb 100644
+index da445ce..2d47d44 100644
 --- a/libde265/transform.cc
 +++ b/libde265/transform.cc
 @@ -22,6 +22,7 @@
@@ -346,7 +346,7 @@ index 4d832eb9..56d6a7eb 100644
  
  
  const int tab8_22[] = { 29,30,31,32,33,33,34,34,35,35,36,36,37 /*,37*/ };
-@@ -401,6 +402,24 @@ void scale_coefficients_internal(thread_context* tctx,
+@@ -415,6 +416,24 @@ void scale_coefficients_internal(thread_context* tctx,
    //assert(intra == (tctx->img->get_pred_mode(xT,yT)==MODE_INTRA));
    int cuPredModeIntra = (tctx->img->get_pred_mode(xT,yT)==MODE_INTRA);
  
@@ -371,7 +371,7 @@ index 4d832eb9..56d6a7eb 100644
    bool rotateCoeffs = (sps.range_extension.transform_skip_rotation_enabled_flag &&
                         nT == 4 &&
                         cuPredModeIntra);
-@@ -634,6 +653,30 @@ void scale_coefficients_internal(thread_context* tctx,
+@@ -648,6 +667,30 @@ void scale_coefficients_internal(thread_context* tctx,
      logtrace(LogTransform,"*\n");
    }
  

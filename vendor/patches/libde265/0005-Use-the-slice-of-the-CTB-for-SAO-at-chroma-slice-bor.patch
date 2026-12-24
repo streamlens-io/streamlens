@@ -1,7 +1,7 @@
-From 4895e9f4f8d90b44ecb01b390a9da10f0a2b4968 Mon Sep 17 00:00:00 2001
+From 011921934ff01f2a5599fa683193e1d02fae607b Mon Sep 17 00:00:00 2001
 From: Axel Tobieson <ax2070to-s@student.lu.se>
 Date: Wed, 23 Dec 2026 16:35:32 +0100
-Subject: [PATCH] Use the slice of the CTB for SAO at chroma slice borders
+Subject: [PATCH 5/6] Use the slice of the CTB for SAO at chroma slice borders
 
 - sao.cc: apply_sao_internal() looked up the slice address with the CTB
   position in chroma samples, where get_SliceHeader() needs luma samples.
