@@ -74,6 +74,33 @@ fn smooth_hevc_mp4() {
     assert_smooth(&fixture("hevc_8bit.mp4"), "hevc/mp4");
 }
 
+/// The SPS declares 25 fps, the container has 12.5 fps.
+#[test]
+fn plays_at_the_speed_of_the_timestamps() {
+    let name = format!("streamlens-slow-{}.mkv", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    let status = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(fixture("h264_prog.mp4"))
+        .args(["-c", "copy", "-bsf:v", "setts=pts=PTS*2:dts=DTS*2"])
+        .arg(&path)
+        .status()
+        .expect("ffmpeg available");
+    assert!(status.success());
+
+    let mut session = Session::open(&path, |_| {}).unwrap();
+    assert_eq!(session.index().info.frame_rate, Some((50, 2)));
+    let stats = measure_playback(&mut session, 0, false, 15).unwrap();
+    assert_eq!(stats.frames, 15);
+    assert!(
+        stats.mean_gap > Duration::from_millis(76),
+        "mean gap {:?}, not 80 ms",
+        stats.mean_gap
+    );
+    // Windows refuses while the decoder thread has the file open.
+    std::fs::remove_file(&path).ok();
+}
+
 #[test]
 fn smooth_hevc_10bit_mkv() {
     assert_smooth(&fixture("hevc_10bit.mkv"), "hevc10/mkv");
