@@ -208,6 +208,9 @@ fn run_pass(
         }
         to_keyframe = false;
         let mut a = lock();
+        if let Some(config) = au.new_config_nals {
+            a.analyze(analyzed, config, &mut builder.diags);
+        }
         // Packets without a picture (parameter sets only) are no frame;
         // the source reader passes them on with the next one.
         let Some(mut summary) = a.analyze(analyzed, au.data, &mut builder.diags) else {
