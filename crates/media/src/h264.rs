@@ -249,6 +249,20 @@ fn open_h264_decoder(stages: bool) -> Result<AvState, String> {
             return Err(format!("av_opt_set_int export_sl_analysis failed: {}", ret));
         }
 
+        // Pictures carry their tag, so the output order does not matter. In
+        // output order the decoder guesses the reorder depth when the SPS
+        // has none, and drops pictures until the guess is right.
+        let ret = av_opt_set_int(
+            ctx as *mut _,
+            c"sl_decode_order".as_ptr(),
+            1,
+            AV_OPT_SEARCH_CHILDREN as i32,
+        );
+        if ret < 0 {
+            avcodec_free_context(&mut ctx);
+            return Err(format!("av_opt_set_int sl_decode_order failed: {}", ret));
+        }
+
         // Stage-plane capture costs two frame copies per picture; only
         // enabled when a reconstruction-stage view is open.
         if stages {
