@@ -44,6 +44,35 @@ pub enum ColorMatrix {
     #[default]
     Bt709,
     Bt2020,
+    /// No conversion: the planes are G, B and R.
+    Rgb,
+}
+
+impl ColorMatrix {
+    /// From matrix_coefficients (H.273 table 4). Streams that do not declare
+    /// a matrix, or one without a conversion here, get BT.709.
+    pub fn from_coefficients(code: Option<u8>) -> Self {
+        match code {
+            Some(0) => Self::Rgb,
+            Some(5 | 6) => Self::Bt601,
+            Some(9) => Self::Bt2020,
+            _ => Self::Bt709,
+        }
+    }
+}
+
+/// Offset and scale of luma, then of chroma, that turn normalized samples
+/// into 0..1 and -0.5..0.5 (H.273 equations 20 to 31).
+fn sample_range(bit_depth: u8, full_range: bool) -> [f32; 4] {
+    let max = ((1u32 << bit_depth) - 1) as f32;
+    let unit = (1u32 << (bit_depth - 8)) as f32;
+    let center = 128.0 * unit / max;
+    if full_range {
+        [0.0, 1.0, center, 1.0]
+    } else {
+        let scale = |steps: f32| max / (steps * unit);
+        [16.0 * unit / max, scale(219.0), center, scale(224.0)]
+    }
 }
 
 pub struct FrameView<'a> {
@@ -66,6 +95,7 @@ pub struct FrameView<'a> {
     pub center: (f32, f32),
     pub channel: ChannelMode,
     pub matrix: ColorMatrix,
+    pub full_range: bool,
     /// Overlay geometry, cached per frame by the app (zoom-independent;
     /// stroke width scales in the shader).
     pub segments: &'a Arc<Vec<Segment>>,
@@ -293,6 +323,7 @@ where
             bounds_size: (bounds.width, bounds.height),
             channel: self.channel,
             matrix: self.matrix,
+            full_range: self.full_range,
             segments: self.segments.clone(),
             glyphs: self.glyphs.clone(),
         }
@@ -350,6 +381,7 @@ pub struct FramePrimitive {
     bounds_size: (f32, f32),
     channel: ChannelMode,
     matrix: ColorMatrix,
+    full_range: bool,
     segments: Arc<Vec<Segment>>,
     glyphs: Arc<Vec<Glyph>>,
 }
@@ -397,6 +429,7 @@ impl shader::Primitive for FramePrimitive {
                     ColorMatrix::Bt601 => 0.0,
                     ColorMatrix::Bt709 => 1.0,
                     ColorMatrix::Bt2020 => 2.0,
+                    ColorMatrix::Rgb => 3.0,
                 },
                 lo_weight,
                 match self.channel {
@@ -407,6 +440,7 @@ impl shader::Primitive for FramePrimitive {
                 },
                 hi_weight,
             ],
+            sample_range(image.bit_depth, self.full_range),
             [scale.0, scale.1, offset.0, offset.1],
             [(1.0 / self.zoom).clamp(0.05, 4.0), self.zoom, 0.0, 0.0],
         );
@@ -655,7 +689,7 @@ mod pipeline {
         fn new(device: &wgpu::Device, shared: &Shared) -> Self {
             let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("frame uniforms"),
-                size: 32,
+                size: 48,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
@@ -797,12 +831,14 @@ mod pipeline {
             queue: &wgpu::Queue,
             transform: [f32; 4],
             params: [f32; 4],
+            range: [f32; 4],
             overlay_transform: [f32; 4],
             overlay_params: [f32; 4],
         ) {
-            let mut data = [0u8; 32];
+            let mut data = [0u8; 48];
             data[..16].copy_from_slice(bytemuck_cast(&transform));
-            data[16..].copy_from_slice(bytemuck_cast(&params));
+            data[16..32].copy_from_slice(bytemuck_cast(&params));
+            data[32..].copy_from_slice(bytemuck_cast(&range));
             queue.write_buffer(&self.uniforms, 0, &data);
             let mut odata = [0u8; 32];
             odata[..16].copy_from_slice(bytemuck_cast(&overlay_transform));
@@ -1150,6 +1186,7 @@ mod tests {
                 center: self.center,
                 channel: ChannelMode::Color,
                 matrix: ColorMatrix::Bt709,
+                full_range: false,
                 segments: &Arc::default(),
                 glyphs: &Arc::default(),
             };
@@ -1180,6 +1217,23 @@ mod tests {
 
         fn release(&mut self, at: (f32, f32)) -> Option<Interaction> {
             self.send(mouse::Event::ButtonReleased(mouse::Button::Left), at)
+        }
+    }
+
+    /// Black, white and neutral chroma of each depth and range.
+    #[test]
+    fn sample_range_maps_the_nominal_levels() {
+        for (depth, full, black, white, center) in [
+            (8, false, 16.0, 235.0, 128.0),
+            (8, true, 0.0, 255.0, 128.0),
+            (10, false, 64.0, 940.0, 512.0),
+            (10, true, 0.0, 1023.0, 512.0),
+        ] {
+            let max = ((1 << depth) - 1) as f32;
+            let [offset, scale, chroma_offset, _] = sample_range(depth, full);
+            assert!(((black / max - offset) * scale).abs() < 1e-5);
+            assert!(((white / max - offset) * scale - 1.0).abs() < 1e-5);
+            assert!((center / max - chroma_offset).abs() < 1e-5);
         }
     }
 

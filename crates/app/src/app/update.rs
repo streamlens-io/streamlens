@@ -280,7 +280,8 @@ impl App {
                 self.matrix = match self.matrix {
                     ColorMatrix::Bt601 => ColorMatrix::Bt709,
                     ColorMatrix::Bt709 => ColorMatrix::Bt2020,
-                    ColorMatrix::Bt2020 => ColorMatrix::Bt601,
+                    ColorMatrix::Bt2020 => ColorMatrix::Rgb,
+                    ColorMatrix::Rgb => ColorMatrix::Bt601,
                 };
                 Task::none()
             }
@@ -490,6 +491,7 @@ impl App {
                 self.sweep = vec![None; n];
                 self.sweep_done = 0;
                 self.sweep_total = n as u32;
+                self.matrix = ColorMatrix::from_coefficients(index.info.matrix_coefficients);
                 self.index = Some(index);
                 self.frame = None;
                 self.zoom = Zoom::Fit;

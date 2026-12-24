@@ -447,5 +447,6 @@ fn matrix_label(m: ColorMatrix) -> &'static str {
         ColorMatrix::Bt601 => "BT.601",
         ColorMatrix::Bt709 => "BT.709",
         ColorMatrix::Bt2020 => "BT.2020",
+        ColorMatrix::Rgb => "RGB",
     }
 }

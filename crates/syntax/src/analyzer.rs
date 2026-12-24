@@ -115,6 +115,8 @@ pub struct StreamProps {
     pub bit_depth: u8,
     pub chroma_format: String,
     pub frame_rate: Option<(u32, u32)>,
+    pub full_range: bool,
+    pub matrix_coefficients: Option<u8>,
 }
 
 /// The values of something that changes along the stream, each with the

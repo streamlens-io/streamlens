@@ -460,6 +460,8 @@ impl Builder {
                 bit_depth: props.bit_depth,
                 chroma_format: props.chroma_format,
                 frame_rate: props.frame_rate,
+                full_range: props.full_range,
+                matrix_coefficients: props.matrix_coefficients,
                 container: self.container.clone(),
                 duration_ns: self.stats.duration_ns(),
             },
