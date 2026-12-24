@@ -51,8 +51,10 @@ pub fn parse_pps<S: FieldSink>(r: &mut BitReader<'_, S>) -> Result<Pps, Error> {
         let num_extra_slice_header_bits = r.u(3, "num_extra_slice_header_bits")? as u8;
         let sign_data_hiding_enabled_flag = r.flag("sign_data_hiding_enabled_flag")?;
         let cabac_init_present_flag = r.flag("cabac_init_present_flag")?;
-        let num_ref_idx_l0_default_active = r.ue("num_ref_idx_l0_default_active_minus1")? + 1;
-        let num_ref_idx_l1_default_active = r.ue("num_ref_idx_l1_default_active_minus1")? + 1;
+        let num_ref_idx_l0_default_active =
+            r.ue_max("num_ref_idx_l0_default_active_minus1", 14)? + 1;
+        let num_ref_idx_l1_default_active =
+            r.ue_max("num_ref_idx_l1_default_active_minus1", 14)? + 1;
         let init_qp_minus26 = r.se("init_qp_minus26")?;
         let constrained_intra_pred_flag = r.flag("constrained_intra_pred_flag")?;
         let transform_skip_enabled_flag = r.flag("transform_skip_enabled_flag")?;

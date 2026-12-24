@@ -34,6 +34,12 @@ pub enum Error {
         value: i64,
         allowed: &'static str,
     },
+    #[error("invalid {field}: {value} (maximum: {max})")]
+    TooLarge {
+        field: &'static str,
+        value: u32,
+        max: u32,
+    },
     #[error("unsupported: {0}")]
     Unsupported(&'static str),
 }
