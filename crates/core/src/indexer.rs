@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use streamlens_media::{Demuxer, Source};
 use streamlens_syntax::analyzer::StreamProps;
-use streamlens_syntax::diag::Diagnostics;
+use streamlens_syntax::diag::{Diagnostics, Severity};
 use streamlens_syntax::h264::H264Analyzer;
 use streamlens_syntax::h265::H265Analyzer;
 use streamlens_syntax::{AuAnalyzer, AuSummary};
@@ -207,6 +207,12 @@ fn run_pass(
             continue;
         }
         to_keyframe = false;
+        if let Some(damage) = &au.damage {
+            let offset = au.file_offset.unwrap_or(0);
+            builder
+                .diags
+                .push(Severity::Error, offset, damage.to_string());
+        }
         let mut a = lock();
         // Packets without a picture (parameter sets only) are no frame;
         // the source reader passes them on with the next one.
