@@ -244,7 +244,7 @@ pub fn block_view<'a>(
             .into();
     };
     let Some((x, y)) = pixel else {
-        return container(text("hover a block in the video view").size(12))
+        return container(text("hover a block in the video view, click to lock it").size(12))
             .padding(10)
             .into();
     };
