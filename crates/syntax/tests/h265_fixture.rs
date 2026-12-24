@@ -199,7 +199,7 @@ fn damaged_reference_count_is_an_error() {
         let bits = format!("11{}{}1", "0".repeat(7), ue(default_active_minus1));
         let bits = format!("{bits:0<width$}", width = bits.len() + 64);
         bits.as_bytes()
-            .chunks_exact(8)
+            .chunks(8)
             .map(|b| u8::from_str_radix(std::str::from_utf8(b).unwrap(), 2).unwrap())
             .collect::<Vec<u8>>()
     };
