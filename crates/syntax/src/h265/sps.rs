@@ -5,7 +5,7 @@ use crate::h265::ptl::{parse_ptl, ProfileTierLevel};
 use crate::Error;
 
 /// HRD parameters (E.2.2).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct HrdParams {
     pub nal_hrd_parameters_present: bool,
     pub vcl_hrd_parameters_present: bool,
@@ -21,7 +21,7 @@ pub struct HrdParams {
 }
 
 /// One decoded short-term reference picture set (resolved delta POCs from current).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ShortTermRefPicSet {
     /// Negative delta POCs (past pictures). delta_poc_s0[0] is closest (e.g. -1).
     pub delta_poc_s0: Vec<i32>,
@@ -40,7 +40,7 @@ impl ShortTermRefPicSet {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Vui {
     pub timing_info: Option<TimingInfo>,
     pub hrd: Option<HrdParams>,
@@ -52,13 +52,13 @@ pub struct Vui {
     pub matrix_coefficients: u8,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimingInfo {
     pub num_units_in_tick: u32,
     pub time_scale: u32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Sps {
     pub sps_video_parameter_set_id: u8,
     pub max_sub_layers: u8,
@@ -249,7 +249,8 @@ pub fn parse_sps<S: FieldSink>(r: &mut BitReader<'_, S>) -> Result<Sps, Error> {
         let num_short_term_ref_pic_sets = r.ue("num_short_term_ref_pic_sets")?;
         let mut short_term_ref_pic_sets = Vec::with_capacity(num_short_term_ref_pic_sets as usize);
         for i in 0..num_short_term_ref_pic_sets {
-            let rps = parse_st_ref_pic_set(r, i, &short_term_ref_pic_sets)?;
+            let rps =
+                parse_st_ref_pic_set(r, i, num_short_term_ref_pic_sets, &short_term_ref_pic_sets)?;
             short_term_ref_pic_sets.push(rps);
         }
 
@@ -335,10 +336,12 @@ pub fn parse_sps<S: FieldSink>(r: &mut BitReader<'_, S>) -> Result<Sps, Error> {
     })
 }
 
-/// st_ref_pic_set(stRpsIdx) — 7.3.7 / 7.4.8.
+/// st_ref_pic_set(stRpsIdx) — 7.3.7 / 7.4.8. `num_sps_sets` is
+/// num_short_term_ref_pic_sets; a slice header codes the set with that index.
 pub(crate) fn parse_st_ref_pic_set<S: FieldSink>(
     r: &mut BitReader<'_, S>,
     idx: u32,
+    num_sps_sets: u32,
     prev_sets: &[ShortTermRefPicSet],
 ) -> Result<ShortTermRefPicSet, Error> {
     r.group("st_ref_pic_set", |r| {
@@ -351,8 +354,7 @@ pub(crate) fn parse_st_ref_pic_set<S: FieldSink>(
         if inter {
             // 7.4.8: inter_ref_pic_set_prediction path.
             let mut delta_idx = 1u32;
-            if idx == prev_sets.len() as u32 {
-                // Inline in slice header: delta_idx_minus1 present.
+            if idx == num_sps_sets {
                 delta_idx = r.ue("delta_idx_minus1")? + 1;
             }
             let ref_idx = (idx as i32 - delta_idx as i32) as usize;
@@ -384,11 +386,8 @@ pub(crate) fn parse_st_ref_pic_set<S: FieldSink>(
                 }
             }
 
-            // Reconstruct new set per 7.4.8 Table 7-8.
-            // j indices in used_by_curr:
-            //   j ∈ [0, numPositive)          → ref_set.delta_poc_s1[j]
-            //   j ∈ [numPositive, numNeg+numPositive) → ref_set.delta_poc_s0[j-numPositive]
-            //   j == numNeg+numPositive         → reference picture (delta=0)
+            // (7-61), (7-62): flag j belongs to the negative entries first,
+            // then the positive ones, then the reference picture itself.
             let num_pos = ref_set.num_positive();
             let num_neg = ref_set.num_negative();
 
@@ -398,7 +397,7 @@ pub(crate) fn parse_st_ref_pic_set<S: FieldSink>(
             // S1 entries of ref_set → new delta = ref_s1[i] + delta_rps
             for (i, &d_ref) in ref_set.delta_poc_s1.iter().enumerate() {
                 let d = d_ref + delta_rps;
-                let j = i; // j index for this S1 entry
+                let j = num_neg + i;
                 if used_by_curr[j] || use_delta[j] {
                     if d < 0 {
                         new_s0.push((d, used_by_curr[j]));
@@ -411,7 +410,7 @@ pub(crate) fn parse_st_ref_pic_set<S: FieldSink>(
             // S0 entries of ref_set → new delta = ref_s0[i] + delta_rps
             for (i, &d_ref) in ref_set.delta_poc_s0.iter().enumerate() {
                 let d = d_ref + delta_rps;
-                let j = num_pos + i;
+                let j = i;
                 if used_by_curr[j] || use_delta[j] {
                     if d < 0 {
                         new_s0.push((d, used_by_curr[j]));
@@ -672,4 +671,85 @@ fn parse_sub_layer_hrd<S: FieldSink>(
         r.flag("cbr_flag")?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Bits(Vec<bool>);
+
+    impl Bits {
+        fn u(&mut self, n: u32, v: u64) -> &mut Self {
+            self.0.extend((0..n).rev().map(|i| v >> i & 1 == 1));
+            self
+        }
+
+        fn ue(&mut self, v: u32) -> &mut Self {
+            let len = (v + 1).ilog2();
+            self.u(len, 0).u(len + 1, v as u64 + 1)
+        }
+
+        fn bytes(&self) -> Vec<u8> {
+            let byte =
+                |b: &[bool]| (0..8).fold(0, |v, i| v << 1 | *b.get(i).unwrap_or(&false) as u8);
+            self.0.chunks(8).map(byte).collect()
+        }
+    }
+
+    /// The first four sets of the HM random access configuration: each one
+    /// after the first is predicted from the one before it.
+    #[test]
+    fn sps_with_predicted_ref_pic_sets() {
+        let mut b = Bits::default();
+        // One sub-layer; profile_tier_level() is 88 bits and the level.
+        b.u(4, 0).u(3, 0).u(1, 1).u(44, 0).u(44, 0).u(8, 93);
+        // sps id, 4:2:0, 416x240, no conformance window, 8 bits, POC lsb.
+        b.ue(0).ue(1).ue(416).ue(240).u(1, 0).ue(0).ue(0).ue(4);
+        // DPB sizes, block sizes, hierarchy depths.
+        b.u(1, 1).ue(4).ue(2).ue(0);
+        b.ue(0).ue(3).ue(0).ue(3).ue(0).ue(0);
+        // Scaling lists, AMP, SAO and PCM off.
+        b.u(4, 0);
+        b.ue(4);
+        // Set 0: -8, -10, -12, -16.
+        b.ue(4).ue(0);
+        for delta in [8, 2, 2, 4] {
+            b.ue(delta - 1).u(1, 1);
+        }
+        // Sets 1 to 3: delta_rps, then used_by_curr_pic_flag (0 is followed
+        // by use_delta_flag) per entry of the set before and the picture.
+        for (delta_rps, used) in [
+            (4, &[1, 1, 0, 0, 1][..]),
+            (2, &[1, 1, 1, 1]),
+            (1, &[1, 0, 1, 1, 1]),
+        ] {
+            b.u(1, 1).u(1, 0).ue(delta_rps - 1);
+            for &u in used {
+                b.u(1, u);
+                if u == 0 {
+                    b.u(1, 0);
+                }
+            }
+        }
+        // No long-term pictures, no VUI, no extension.
+        b.u(5, 0);
+
+        let sps = parse_sps(&mut BitReader::new(&b.bytes())).unwrap();
+        let sets: Vec<_> = sps
+            .short_term_ref_pic_sets
+            .iter()
+            .map(|s| (&s.delta_poc_s0[..], &s.delta_poc_s1[..]))
+            .collect();
+        assert_eq!(
+            sets,
+            [
+                (&[-8, -10, -12, -16][..], &[][..]),
+                (&[-4, -6], &[4]),
+                (&[-2, -4], &[2, 6]),
+                (&[-1], &[1, 3, 7]),
+            ]
+        );
+    }
 }

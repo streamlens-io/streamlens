@@ -23,6 +23,12 @@ pub struct AccessUnit<'a> {
     pub duration_ns: Option<i64>,
     /// The container marks this packet as a random access point.
     pub keyframe: bool,
+    /// Why the packet is not complete (the file is cut off or damaged); `data`
+    /// has only the NALs before the damage.
+    pub damage: Option<Error>,
+    /// The parameter sets change here: they replace [`Demuxer::config_nals`]
+    /// from this access unit on, which does not have them.
+    pub new_config_nals: Option<&'a [u8]>,
     /// Fraction of the file consumed, when the size and packet position are
     /// known.
     pub progress: Option<f32>,
@@ -174,8 +180,7 @@ impl Demuxer {
 
     /// Parameter sets (and any SEI) the container keeps out of band in its
     /// decoder configuration record, as Annex B; empty for Annex B tracks,
-    /// which carry them in-band. They apply to the whole track and are part
-    /// of no access unit.
+    /// which carry them in-band. They are part of no access unit.
     pub fn config_nals(&self) -> &[u8] {
         self.length_prefixed
             .as_ref()
@@ -226,15 +231,33 @@ impl Demuxer {
                 } else {
                     std::slice::from_raw_parts(p.data, p.size as usize)
                 };
-                if let Some(lp) = &self.length_prefixed {
-                    annexb::convert_sample(packet, lp.length_size, &mut self.buf)?;
+                // MP4 with several sample entries, FLV with a second sequence
+                // header.
+                let mut size = 0;
+                let extradata = av_packet_get_side_data(
+                    self.pkt,
+                    AVPacketSideDataType_AV_PKT_DATA_NEW_EXTRADATA,
+                    &mut size,
+                );
+                let new_config = !extradata.is_null() && size > 0;
+                if new_config {
+                    let extradata = std::slice::from_raw_parts(extradata, size);
+                    self.length_prefixed = annexb::parse_config(self.codec, extradata)?;
                 }
-                return Ok(Some(self.access_unit(packet)));
+                let damage = self.length_prefixed.as_ref().and_then(|lp| {
+                    annexb::convert_sample(packet, lp.length_size, &mut self.buf).err()
+                });
+                return Ok(Some(self.access_unit(packet, damage, new_config)));
             }
         }
     }
 
-    unsafe fn access_unit<'a>(&'a self, packet: &'a [u8]) -> AccessUnit<'a> {
+    unsafe fn access_unit<'a>(
+        &'a self,
+        packet: &'a [u8],
+        damage: Option<Error>,
+        new_config: bool,
+    ) -> AccessUnit<'a> {
         let p = &*self.pkt;
         let data = if self.length_prefixed.is_some() {
             &self.buf[..]
@@ -250,6 +273,8 @@ impl Demuxer {
             dts_ns: ns(p.dts),
             duration_ns: (p.duration > 0).then(|| to_ns(p.duration, self.time_base)),
             keyframe: p.flags & AV_PKT_FLAG_KEY as i32 != 0,
+            damage,
+            new_config_nals: new_config.then(|| self.config_nals()),
             progress: if self.file_size > 0 && p.pos >= 0 {
                 Some((p.pos as f64 / self.file_size as f64) as f32)
             } else {

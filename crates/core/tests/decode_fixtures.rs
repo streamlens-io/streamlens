@@ -467,3 +467,56 @@ fn seek_into_raw_es_with_parameter_sets_only_at_start() {
     assert_seek_labels_match_ffmpeg_at(&path);
     std::fs::remove_file(&path).ok();
 }
+
+/// Without adaptive quantization every block has the QP of its slice header.
+/// libavcodec counts the block QP of 10-bit video from -12, not from 0.
+#[test]
+fn block_qp_of_10bit_h264_matches_the_slice_header() {
+    let mut s = Session::open(fixture("h264_422_10bit.264"), |_| {}).unwrap();
+    assert_eq!(s.index().frames.len(), 5);
+    for i in 0..5 {
+        let slice_qp = s.index().frames[i as usize].slice_qp;
+        let frame = s.frame(i).unwrap();
+        assert!(!frame.analysis.cus.is_empty());
+        for cu in &frame.analysis.cus {
+            assert_eq!(cu.qp, slice_qp, "frame {i}, block {:?}", cu.rect);
+        }
+    }
+}
+
+/// The second part of the FLV file has its own sequence header with the same
+/// parameter set ids and other contents.
+#[test]
+fn decodes_after_a_change_of_the_parameter_sets() {
+    let parts = ["h264_prog.mp4", "h264_partitions.mp4"];
+    let mut joined = Vec::new();
+    let mut expected = Vec::new();
+    for (i, name) in parts.into_iter().enumerate() {
+        let out = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(fixture(name))
+            .args(["-c", "copy", "-output_ts_offset", &(i * 10).to_string()])
+            .args(["-f", "flv", "-"])
+            .output()
+            .expect("ffmpeg available");
+        assert!(out.status.success());
+        // One file header (9 bytes and a tag size) is enough.
+        joined.extend_from_slice(&out.stdout[if i == 0 { 0 } else { 13 }..]);
+
+        let mut session = Session::open(fixture(name), |_| {}).unwrap();
+        for i in 0..session.index().frames.len() as u32 {
+            expected.push(session.frame(i).unwrap().image.planes.clone());
+        }
+    }
+    let path = std::env::temp_dir().join(format!("streamlens-joined-{}.flv", std::process::id()));
+    std::fs::write(&path, joined).unwrap();
+    let mut session = Session::open(&path, |_| {}).unwrap();
+    assert_eq!(session.index().frames.len(), expected.len());
+    // From the end: each part also decodes after a jump.
+    for (i, planes) in expected.iter().enumerate().rev() {
+        let frame = session.frame(i as u32).unwrap();
+        assert!(frame.image.planes == *planes, "frame {i}");
+    }
+    // Windows refuses while the decoder thread has the file open.
+    std::fs::remove_file(&path).ok();
+}
