@@ -37,6 +37,7 @@ pub struct LtEntry {
     pub poc_lsb: u32,
     pub used_by_curr: bool,
     pub delta_poc_msb_present: bool,
+    /// DeltaPocMsbCycleLt (7-52): the coded values add up.
     pub delta_poc_msb_cycle_lt: u32,
 }
 
@@ -193,16 +194,20 @@ pub fn parse_slice_header<S: FieldSink>(
                     };
 
                     let delta_msb_present = r.flag("delta_poc_msb_present_flag")?;
-                    let delta_msb = if delta_msb_present {
+                    let coded = if delta_msb_present {
                         r.ue("delta_poc_msb_cycle_lt")?
                     } else {
                         0
                     };
+                    let previous = lt_entries
+                        .last()
+                        .filter(|_| i != num_long_term_sps)
+                        .map_or(0, |e| e.delta_poc_msb_cycle_lt);
                     lt_entries.push(LtEntry {
                         poc_lsb,
                         used_by_curr,
                         delta_poc_msb_present: delta_msb_present,
-                        delta_poc_msb_cycle_lt: delta_msb,
+                        delta_poc_msb_cycle_lt: previous.wrapping_add(coded),
                     });
                 }
             }
