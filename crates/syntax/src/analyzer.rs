@@ -30,7 +30,8 @@ pub struct AuSummary {
     pub frame_type: FrameType,
     pub is_idr: bool,
     /// Every picture before this one is output before it, whatever its POC:
-    /// POC restarts here (IDR, or H.264 MMCO 5).
+    /// POC restarts here (IDR, H.264 MMCO 5, H.265 BLA or CRA after the end
+    /// of a sequence).
     pub restarts_poc: bool,
     /// Random access point: IDR, CRA/BLA (H.265) or recovery point SEI.
     pub is_keyframe: bool,
