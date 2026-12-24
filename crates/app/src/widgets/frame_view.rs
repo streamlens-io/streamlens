@@ -1014,14 +1014,16 @@ mod pipeline {
     }
 
     fn write_plane(queue: &wgpu::Queue, tex: &wgpu::Texture, img: &PlanarImage, plane: usize) {
-        let Some(data) = img.planes.get(plane) else {
-            return;
+        let bpp = img.bytes_per_sample();
+        // 4:0:0 has no chroma: one neutral sample, or the picture is green.
+        let neutral = (1u16 << (img.bit_depth - 1)).to_le_bytes();
+        let (data, (w, h)) = match img.planes.get(plane) {
+            Some(data) => (data.as_slice(), img.plane_dims(plane)),
+            None => (&neutral[..bpp as usize], (1, 1)),
         };
-        let (w, h) = img.plane_dims(plane);
         if w == 0 || h == 0 {
             return;
         }
-        let bpp = img.bytes_per_sample();
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: tex,
