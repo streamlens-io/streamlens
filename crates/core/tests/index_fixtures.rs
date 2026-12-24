@@ -1,5 +1,7 @@
 //! Indexing pass against the committed fixtures, across containers.
 
+mod h264_writer;
+
 use streamlens_core::Indexer;
 use streamlens_types::{Codec, FrameType};
 
@@ -140,4 +142,238 @@ fn raw_es_frames_tile_the_file() {
         }
         assert_eq!(expect, file_size, "{name}");
     }
+}
+
+/// After MMCO 5 the POC starts at 0 again, so the POCs before and after it
+/// do not compare.
+#[test]
+fn h264_mmco5_starts_a_new_display_period() {
+    use h264_writer::Picture;
+    let pictures = [
+        (
+            0,
+            Picture {
+                idr: true,
+                reference: true,
+                ..Default::default()
+            },
+        ),
+        (
+            2,
+            Picture {
+                reference: true,
+                frame_num: 1,
+                poc_lsb: 4,
+                ..Default::default()
+            },
+        ),
+        (
+            1,
+            Picture {
+                frame_num: 2,
+                poc_lsb: 2,
+                ..Default::default()
+            },
+        ),
+        (
+            3,
+            Picture {
+                reference: true,
+                frame_num: 2,
+                poc_lsb: 8,
+                mmco5: true,
+                ..Default::default()
+            },
+        ),
+        (
+            5,
+            Picture {
+                reference: true,
+                frame_num: 1,
+                poc_lsb: 4,
+                ..Default::default()
+            },
+        ),
+        (
+            4,
+            Picture {
+                frame_num: 2,
+                poc_lsb: 2,
+                ..Default::default()
+            },
+        ),
+    ];
+    let mut stream = h264_writer::parameter_sets(false);
+    for (_, picture) in pictures {
+        stream.extend(h264_writer::picture(Picture {
+            value: 16,
+            ..picture
+        }));
+    }
+    let path = std::env::temp_dir().join(format!("streamlens-mmco5-{}.264", std::process::id()));
+    std::fs::write(&path, stream).unwrap();
+    let index = Indexer.index(&*path, |_| {});
+    std::fs::remove_file(&path).unwrap();
+
+    let frames = index.expect("index").0.frames;
+    let order: Vec<u32> = frames.iter().map(|f| f.display_index).collect();
+    assert_eq!(order, pictures.map(|(display_index, _)| display_index));
+    let pocs: Vec<i32> = frames.iter().map(|f| f.poc).collect();
+    assert_eq!(pocs, [0, 4, 2, 0, 4, 2]);
+}
+
+/// In raw H.264 each field is an access unit of its own; two of them make a
+/// frame.
+#[test]
+fn h264_field_pairs_are_one_frame() {
+    use h264_writer::Picture;
+    let field = |bottom, frame_num, poc_lsb| Picture {
+        reference: true,
+        bottom_field: Some(bottom),
+        frame_num,
+        poc_lsb,
+        ..Default::default()
+    };
+    let fields = [
+        Picture {
+            idr: true,
+            value: 20,
+            ..field(false, 0, 0)
+        },
+        Picture {
+            value: 30,
+            ..field(true, 0, 1)
+        },
+        Picture {
+            value: 40,
+            ..field(false, 1, 2)
+        },
+        Picture {
+            value: 50,
+            ..field(true, 1, 3)
+        },
+        // References: the top field of frame 1, its bottom field and the
+        // top field of frame 0.
+        Picture {
+            refs: 3,
+            ..field(false, 2, 4)
+        },
+        // The first reference is the bottom field of frame 1.
+        Picture {
+            refs: 2,
+            ..field(true, 2, 5)
+        },
+        Picture {
+            refs: 2,
+            reference: false,
+            ..field(false, 3, 6)
+        },
+        Picture {
+            refs: 1,
+            reference: false,
+            ..field(true, 3, 7)
+        },
+    ];
+    let units: Vec<Vec<u8>> = fields.into_iter().map(h264_writer::picture).collect();
+    let stream = [vec![h264_writer::parameter_sets(true)], units.clone()]
+        .concat()
+        .concat();
+    let path = std::env::temp_dir().join(format!("streamlens-fields-{}.264", std::process::id()));
+    std::fs::write(&path, &stream).unwrap();
+    let mut session = streamlens_core::Session::open(&path, |_| {}).expect("open");
+    let index = session.index();
+
+    assert_eq!(index.frames.len(), 4);
+    let sizes: Vec<u64> = index.frames.iter().map(|f| f.size_bytes as u64).collect();
+    let offsets: Vec<u64> = index.frames.iter().map(|f| f.file_offset).collect();
+    let ends: Vec<u64> = sizes.iter().zip(&offsets).map(|(s, o)| s + o).collect();
+    assert_eq!(offsets[0], 0);
+    assert_eq!(ends[..3], offsets[1..]);
+    assert_eq!(ends[3], stream.len() as u64);
+    assert!(index.frames.iter().all(|f| f.slice_count == 2));
+    let refs: Vec<&[u32]> = index.frames.iter().map(|f| &*f.ref_frames[0]).collect();
+    assert_eq!(refs, [&[][..], &[], &[1, 0], &[2]]);
+
+    // Backwards, so that every frame needs a seek.
+    for (i, rows) in [(20, 30), (40, 50), (40, 50), (40, 50)]
+        .into_iter()
+        .enumerate()
+        .rev()
+    {
+        let frame = session.frame(i as u32).expect("frame");
+        let luma = &frame.image.planes[0];
+        assert_eq!((luma[0], luma[32]), rows, "frame {i}");
+
+        let nals = session.headers(i as u32).expect("headers");
+        let summary: Vec<_> = index.analysis[i]
+            .nals
+            .iter()
+            .map(|n| (n.offset, n.size))
+            .collect();
+        let read: Vec<_> = nals.iter().map(|n| (n.offset, n.size)).collect();
+        assert_eq!(read, summary, "frame {i}");
+        assert_eq!(read.len(), if i == 0 { 4 } else { 2 });
+    }
+    // Windows refuses while the decoder thread has the file open.
+    std::fs::remove_file(&path).ok();
+}
+
+/// The second part of these streams starts with an open GOP and a POC that the
+/// first part has too. All its pictures come after the first part.
+#[test]
+fn h265_spliced_streams_keep_the_display_order() {
+    let stream = std::fs::read(fixture("hevc_8bit.265")).unwrap();
+    let frames: Vec<_> = index("hevc_8bit.265").frames.iter().cloned().collect();
+    let cut = 1 + frames[1..].iter().position(|f| f.is_keyframe).unwrap();
+    let mut expected: Vec<u32> = frames.iter().map(|f| f.display_index).collect();
+    let first = *expected[cut..].iter().min().unwrap();
+    expected.extend_from_within(cut..);
+    for display_index in &mut expected[frames.len()..] {
+        *display_index += frames.len() as u32 - first;
+    }
+
+    let tail = &stream[frames[cut].file_offset as usize..];
+    let cra = tail
+        .windows(4)
+        .position(|w| w == [0, 0, 1, 21 << 1])
+        .unwrap()
+        + 3;
+    let mut bla = tail.to_vec();
+    bla[cra] = 16 << 1; // BLA_W_LP
+    let mut after_eos = vec![0, 0, 0, 1, 36 << 1, 1]; // end of sequence
+    after_eos.extend(tail);
+
+    for (name, tail) in [("bla", bla), ("eos", after_eos)] {
+        let file = format!("streamlens-{name}-{}.265", std::process::id());
+        let path = std::env::temp_dir().join(file);
+        std::fs::write(&path, [&stream[..], &tail].concat()).unwrap();
+        let index = Indexer.index(&*path, |_| {});
+        std::fs::remove_file(&path).unwrap();
+        let frames = index.expect("index").0.frames;
+        let order: Vec<u32> = frames.iter().map(|f| f.display_index).collect();
+        assert_eq!(order, expected, "{name}");
+    }
+}
+
+/// A download that stopped: the last sample is not complete.
+#[test]
+fn indexes_the_frames_of_a_cut_off_mp4() {
+    let path = std::env::temp_dir().join(format!("streamlens-cut-{}.mp4", std::process::id()));
+    let status = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(fixture("h264_prog.mp4"))
+        .args(["-c", "copy", "-movflags", "+faststart"])
+        .arg(&path)
+        .status()
+        .expect("ffmpeg available");
+    assert!(status.success());
+    let last = Indexer.index(&*path, |_| {}).unwrap().0.frames[40].clone();
+    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_len(last.file_offset + 10).unwrap();
+    let index = Indexer.index(&*path, |_| {});
+    std::fs::remove_file(&path).unwrap();
+
+    let index = index.expect("index").0;
+    assert_eq!(index.frames.len(), 40);
+    assert!(!index.diagnostics.items.is_empty());
 }

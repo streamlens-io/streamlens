@@ -1,0 +1,109 @@
+From 8905fdfb15a937305104c9acb070546ffe3a4187 Mon Sep 17 00:00:00 2001
+From: Axel Tobieson <ax2070to-s@student.lu.se>
+Date: Thu, 24 Dec 2026 15:11:30 +0100
+Subject: [PATCH] Use the correct scaling factors for all blocks
+
+- Inter 32x32 luma read matrix 1, but the parser stores it as matrix 3.
+- 32x32 chroma (4:4:4) comes from the 16x16 lists with their DC (7.4.5).
+- The default lists fill all six 32x32 matrices.
+- Transform-skip blocks larger than 4x4 use the flat factor 16 (8.6.4.2).
+---
+ libde265/sps.cc       | 36 +++++++++++++++++-------------------
+ libde265/transform.cc | 14 ++++----------
+ 2 files changed, 21 insertions(+), 29 deletions(-)
+
+diff --git a/libde265/sps.cc b/libde265/sps.cc
+index ca66dc7..59d4a31 100644
+--- a/libde265/sps.cc
++++ b/libde265/sps.cc
+@@ -1058,26 +1058,22 @@ de265_error read_scaling_list(bitreader* br, const seq_parameter_set* sps,
+   }
+ 
+ 
+-  // --- fill 32x32 matrices for chroma
++  // --- fill 32x32 matrices for chroma (4:4:4 only) from the 16x16 ones (7.4.5)
+ 
+-  const position* scan = get_scan_order(3, 0 /* diag */);
+-	
+   for (int matrixId=0;matrixId<6;matrixId++)
+     if (matrixId!=0 && matrixId!=3) {
+-      for (int i=0;i<64;i++) {
+-	int x = scan[i].x;
+-	int y = scan[i].y;
+-	int v = sclist->ScalingFactor_Size1[matrixId][y][x];
+-
+-	for (int dy=0;dy<4;dy++)
+-	  for (int dx=0;dx<4;dx++) {
+-	    sclist->ScalingFactor_Size3[matrixId][4*y+dy][4*x+dx] = v;
+-	  }
+-      }
++      // each entry of the 8x8 list covers 2x2 factors here and 4x4 there;
++      // the odd positions skip the separate DC factor
++
++      for (int y=0;y<32;y++)
++        for (int x=0;x<32;x++) {
++          sclist->ScalingFactor_Size3[matrixId][y][x] =
++            sclist->ScalingFactor_Size2[matrixId][(y/4)*2+1][(x/4)*2+1];
++        }
+ 
+-      sclist->ScalingFactor_Size3[matrixId][0][0] = sclist->ScalingFactor_Size1[matrixId][0][0];
++      sclist->ScalingFactor_Size3[matrixId][0][0] = sclist->ScalingFactor_Size2[matrixId][0][0];
+     }
+-  
++
+   return DE265_OK;
+ }
+ 
+@@ -1121,10 +1117,12 @@ void set_default_scaling_lists(scaling_list_data* sclist)
+ 
+   // 32x32
+ 
+-  fill_scaling_factor(&sclist->ScalingFactor_Size3[0][0][0],
+-                      default_ScalingList_8x8_intra, 3);
+-  fill_scaling_factor(&sclist->ScalingFactor_Size3[1][0][0],
+-                      default_ScalingList_8x8_inter, 3);
++  for (int matrixId=0;matrixId<3;matrixId++) {
++    fill_scaling_factor(&sclist->ScalingFactor_Size3[matrixId+0][0][0],
++                        default_ScalingList_8x8_intra, 3);
++    fill_scaling_factor(&sclist->ScalingFactor_Size3[matrixId+3][0][0],
++                        default_ScalingList_8x8_inter, 3);
++  }
+ }
+ 
+ 
+diff --git a/libde265/transform.cc b/libde265/transform.cc
+index d7d0eec..66811a8 100644
+--- a/libde265/transform.cc
++++ b/libde265/transform.cc
+@@ -504,16 +504,10 @@ void scale_coefficients_internal(thread_context* tctx,
+       const int offset = (1<<(bdShift-1));
+ 
+       const uint8_t* sclist;
+-      int matrixID = cIdx;
++      const int matrixID = intra ? cIdx : cIdx+3;
+ 
+-      if (nT==32) {
+-        matrixID=0;
+-      }
+-
+-      if (!intra) {
+-        if (nT<32) { matrixID += 3; }
+-        else { matrixID++; }
+-      }
++      // (8.6.4.2): larger transform-skip blocks do not use the matrix
++      const bool flat = transform_skip_flag && nT>4;
+ 
+       switch (nT) {
+       case  4: sclist = &pps.scaling_list.ScalingFactor_Size0[matrixID][0][0]; break;
+@@ -526,7 +520,7 @@ void scale_coefficients_internal(thread_context* tctx,
+       for (int i=0;i<tctx->nCoeff[cIdx];i++) {
+         int pos = tctx->coeffPos[cIdx][i];
+ 
+-        const int m_x_y = sclist[pos];
++        const int m_x_y = flat ? 16 : sclist[pos];
+         const int fact = m_x_y * levelScale[qP%6] << (qP/6);
+ 
+         int64_t currCoeff  = tctx->coeffList[cIdx][i];
+-- 
+2.39.5 (Apple Git-154)
+

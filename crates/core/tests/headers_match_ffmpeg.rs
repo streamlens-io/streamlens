@@ -165,3 +165,38 @@ fn headers_match_ffmpeg_trace() {
         failures.join("\n")
     );
 }
+
+/// Both parts of a joined stream use the same parameter set ids with other
+/// contents. Each frame keeps the headers that it has in its own file.
+#[test]
+fn headers_use_the_parameter_sets_of_their_frame() {
+    let headers = |path: &std::path::Path| -> Vec<String> {
+        let mut session = Session::open(path, |_| {}).expect("open");
+        let frames = session.index().frames.len() as u32;
+        (0..frames)
+            .map(|i| format!("{:#?}", session.headers(i).unwrap()))
+            .collect()
+    };
+    for (first, second) in [
+        ("h264_interlaced.264", "h264_prog.264"),
+        ("hevc_444.265", "hevc_8bit.265"),
+    ] {
+        let (first, second) = (fixture(first), fixture(second));
+        let joined = [&first, &second]
+            .map(|p| std::fs::read(p).unwrap())
+            .concat();
+        let path = std::env::temp_dir().join(format!(
+            "streamlens-joined-{}-{}",
+            std::process::id(),
+            second.file_name().unwrap().to_str().unwrap()
+        ));
+        std::fs::write(&path, joined).unwrap();
+        let actual = headers(&path);
+        std::fs::remove_file(&path).unwrap();
+        let expected = [headers(&first), headers(&second)].concat();
+        assert_eq!(actual.len(), expected.len());
+        for (i, (a, e)) in actual.iter().zip(&expected).enumerate() {
+            assert!(a == e, "{path:?} frame {i}: {a}\nexpected: {e}");
+        }
+    }
+}

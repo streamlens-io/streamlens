@@ -4,7 +4,7 @@ use crate::bitread::{BitReader, FieldSink};
 use crate::h264::parse_scaling_list;
 use crate::Error;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Pps {
     pub pic_parameter_set_id: u32,
     pub seq_parameter_set_id: u32,

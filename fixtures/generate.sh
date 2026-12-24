@@ -24,8 +24,14 @@ $FF -f lavfi -i "$SRC" -frames:v 5 -c:v libx264 -crf 12 -bf 2 -flags +ilme+ildct
 $FF -f lavfi -i "testsrc2=size=318x238:rate=25" -frames:v 5 -c:v libx264 \
     -bf 2 -x264-params "no-deblock=1" -pix_fmt yuv420p h264_cropped.264
 
-# H.264 4:2:2: twice the chroma rows of 4:2:0 (decoder smoke test)
+# H.264 4:2:2 (twice the chroma rows of 4:2:0), 4:4:4, and 10-bit 4:2:2 with
+# a crop on all sides and one QP per picture
 $FF -f lavfi -i "$SRC" -frames:v 5 -c:v libx264 -pix_fmt yuv422p h264_422.264
+$FF -f lavfi -i "$SRC" -frames:v 5 -c:v libx264 -pix_fmt yuv444p h264_444.264
+$FF -f lavfi -i "$SRC" -frames:v 5 -c:v libx264 -pix_fmt yuv422p10le \
+    -qp 36 -x264-params "aq-mode=0" \
+    -bsf:v h264_metadata=crop_left=6:crop_right=10:crop_top=20:crop_bottom=4 \
+    h264_422_10bit.264
 
 # H.264 in MPEG-TS
 $FF -f lavfi -i "$SRC" -c:v libx264 -profile:v main -bf 2 -g 25 \
@@ -85,6 +91,40 @@ $FF -f lavfi -i "$SRC" -c:v libx265 -x265-params "bframes=2:keyint=25:sao=1" \
 # HEVC with several slices per picture and SAO on luma and chroma
 $FF -f lavfi -i "$SRC" -frames:v 10 -c:v libx265 \
     -x265-params "bframes=2:slices=4:sao=1" -pix_fmt yuv420p hevc_slices.265
+
+# HEVC with cu_qp_delta_abs up to its limit of 26: flat blocks next to noise
+$FF -f lavfi -i "$SRC,geq=lum='if(lt(mod(X,64),32),128,random(1)*255)':cb=128:cr=128" \
+    -frames:v 2 -c:v libx265 -x265-params "aq-mode=1:aq-strength=3:qg-size=16" \
+    -pix_fmt yuv420p hevc_large_qp_delta.265
+
+# HEVC 4:4:4 with a chroma QP above 51 before the limit
+$FF -f lavfi -i "$SRC" -frames:v 3 -c:v libx265 -x265-params "qp=45" \
+    -pix_fmt yuv444p hevc_444_high_qp.265
+
+# HEVC with other scaling lists for each block size, prediction mode and plane
+LISTS=$(mktemp)
+level=8
+for size in 4X4 8X8 16X16 32X32; do
+    for mode in INTRA INTER; do
+        for plane in LUMA CHROMAU CHROMAV; do
+            [[ $size == 32X32 && $plane != LUMA ]] && continue
+            level=$((level + 3))
+            [[ $size == 4X4 ]] && count=16 || count=64
+            printf '%s\n' "$mode${size}_$plane"
+            for ((i = 0; i < count; i++)); do printf '%d,' $((level + 2 + i / 8)); done
+            printf '\n%s\n%d,\n\n' "$mode${size}_${plane}_DC" "$level"
+        done
+    done
+done >"$LISTS"
+$FF -f lavfi -i "mandelbrot=size=320x240:rate=25" -frames:v 3 -c:v libx265 \
+    -x265-params "qp=20:scaling-list=$LISTS" -pix_fmt yuv420p hevc_scaling_lists.265
+$FF -f lavfi -i "$SRC" -frames:v 3 -c:v libx265 \
+    -x265-params "qp=32:scaling-list=$LISTS" -pix_fmt yuv444p hevc_scaling_lists_444.265
+rm "$LISTS"
+
+# HEVC with transform-skip blocks in inter pictures
+$FF -f lavfi -i "$SRC" -frames:v 5 -c:v libx265 -x265-params "qp=34:tskip=1" \
+    -pix_fmt yuv420p hevc_transform_skip.265
 
 # SEI messages from the encoders: HRD timing, HDR metadata, frame packing,
 # decoded picture hashes and user data (1 s each)
