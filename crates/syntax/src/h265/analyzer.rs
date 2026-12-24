@@ -24,6 +24,8 @@ pub struct H265Analyzer {
     active_sps_id: Versions<u32>,
     poc_state: PocState,
     dpb: Dpb,
+    /// A picture came after the start or the last end of sequence.
+    in_sequence: bool,
     param_sets: ParameterSetStore,
 }
 
@@ -56,6 +58,7 @@ impl AuAnalyzer for H265Analyzer {
         let mut first_slice: Option<(h265::NalHeader, h265::SliceHeader)> = None;
         let mut slice_count = 0u16;
         let mut recovery_point = false;
+        let mut sequence_ends = false;
 
         for nal in iter_nals(au) {
             if nal.bytes.len() < 2 {
@@ -123,6 +126,11 @@ impl AuAnalyzer for H265Analyzer {
                             }
                         }
                     }
+                    // Some demuxers put it in front of the next picture.
+                    NalType::Eos | NalType::Eob if first_slice.is_none() => {
+                        self.in_sequence = false;
+                    }
+                    NalType::Eos | NalType::Eob => sequence_ends = true,
                     t if t.is_vcl() => {
                         // Count ALL VCL NALs as slice_count (independent or not).
                         slice_count += 1;
@@ -156,9 +164,16 @@ impl AuAnalyzer for H265Analyzer {
         let is_irap = nal_type.is_irap();
         let is_idr = nal_type.is_idr();
 
+        // NoRaslOutputFlag (8.1.3): a new coded video sequence starts.
+        let no_rasl_output = is_irap && (nal_type != NalType::Cra || !self.in_sequence);
+        self.in_sequence = !sequence_ends;
+        if no_rasl_output {
+            self.dpb.clear();
+        }
+
         // Compute POC (8.3.1).
         let poc = self.poc_state.compute(
-            nal_type,
+            no_rasl_output,
             sh.pic_order_cnt_lsb,
             sps.log2_max_pic_order_cnt_lsb,
         );
@@ -196,8 +211,10 @@ impl AuAnalyzer for H265Analyzer {
         };
 
         Some(AuSummary {
+            second_field: false,
             frame_type,
             is_idr,
+            restarts_poc: no_rasl_output,
             is_keyframe: is_irap || recovery_point,
             is_rasl: nal_type.is_rasl(),
             poc,

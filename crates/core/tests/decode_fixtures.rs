@@ -467,3 +467,19 @@ fn seek_into_raw_es_with_parameter_sets_only_at_start() {
     assert_seek_labels_match_ffmpeg_at(&path);
     std::fs::remove_file(&path).ok();
 }
+
+/// Without adaptive quantization every block has the QP of its slice header.
+/// libavcodec counts the block QP of 10-bit video from -12, not from 0.
+#[test]
+fn block_qp_of_10bit_h264_matches_the_slice_header() {
+    let mut s = Session::open(fixture("h264_422_10bit.264"), |_| {}).unwrap();
+    assert_eq!(s.index().frames.len(), 5);
+    for i in 0..5 {
+        let slice_qp = s.index().frames[i as usize].slice_qp;
+        let frame = s.frame(i).unwrap();
+        assert!(!frame.analysis.cus.is_empty());
+        for cu in &frame.analysis.cus {
+            assert_eq!(cu.qp, slice_qp, "frame {i}, block {:?}", cu.rect);
+        }
+    }
+}

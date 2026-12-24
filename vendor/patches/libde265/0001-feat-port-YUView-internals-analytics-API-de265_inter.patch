@@ -1,7 +1,7 @@
-From b68936cfe70fb4728f81f05521ffe18076843ff0 Mon Sep 17 00:00:00 2001
+From eca5b5f5eb00a14dd4fe0c624004d51ac86914bd Mon Sep 17 00:00:00 2001
 From: Axel Tobieson <axel.tobieson@spiideo.com>
 Date: Mon, 6 Jul 2026 22:44:10 +0200
-Subject: [PATCH 1/3] feat: port YUView internals analytics API +
+Subject: [PATCH 1/6] feat: port YUView internals analytics API +
  de265_internals_get_CB_QP
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
@@ -45,7 +45,7 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
  create mode 100644 libde265/de265_internals.h
 
 diff --git a/libde265/CMakeLists.txt b/libde265/CMakeLists.txt
-index c22f48a9..eea8ff75 100644
+index a714f72..2f0b981 100644
 --- a/libde265/CMakeLists.txt
 +++ b/libde265/CMakeLists.txt
 @@ -6,6 +6,7 @@ set (libde265_sources
@@ -66,7 +66,7 @@ index c22f48a9..eea8ff75 100644
  
 diff --git a/libde265/de265_internals.cc b/libde265/de265_internals.cc
 new file mode 100644
-index 00000000..93c13993
+index 0000000..93c1399
 --- /dev/null
 +++ b/libde265/de265_internals.cc
 @@ -0,0 +1,172 @@
@@ -244,7 +244,7 @@ index 00000000..93c13993
 +}
 diff --git a/libde265/de265_internals.h b/libde265/de265_internals.h
 new file mode 100644
-index 00000000..0af63305
+index 0000000..0af6330
 --- /dev/null
 +++ b/libde265/de265_internals.h
 @@ -0,0 +1,165 @@
@@ -414,10 +414,10 @@ index 00000000..0af63305
 +
 +#endif /* DE265_INTERNALS_H */
 diff --git a/libde265/decctx.h b/libde265/decctx.h
-index 6a8a8461..964e6d65 100644
+index 80bc9d4..490871d 100644
 --- a/libde265/decctx.h
 +++ b/libde265/decctx.h
-@@ -356,6 +356,11 @@ class decoder_context : public base_context {
+@@ -370,6 +370,11 @@ class decoder_context : public base_context {
    //bool param_disable_mc_residual_idct;  // not implemented yet
    //bool param_disable_intra_residual_idct;  // not implemented yet
  
@@ -430,10 +430,10 @@ index 6a8a8461..964e6d65 100644
      1,                // version
      8192 * 8192,      // max_image_size_pixels
 diff --git a/libde265/image.cc b/libde265/image.cc
-index 82078e66..765d0dc4 100644
+index 6420592..6bd686a 100644
 --- a/libde265/image.cc
 +++ b/libde265/image.cc
-@@ -194,6 +194,81 @@ void de265_image::set_image_plane(int cIdx, uint8_t* mem, ptrdiff_t stride, void
+@@ -196,6 +196,81 @@ void de265_image::set_image_plane(int cIdx, uint8_t* mem, ptrdiff_t stride, void
  }
  
  
@@ -515,7 +515,7 @@ index 82078e66..765d0dc4 100644
  de265_image::de265_image() = default;
  
  
-@@ -442,6 +517,17 @@ de265_error de265_image::alloc_image(int w,int h, enum de265_chroma c,
+@@ -444,6 +519,17 @@ de265_error de265_image::alloc_image(int w,int h, enum de265_chroma c,
        }
    }
  
@@ -533,7 +533,7 @@ index 82078e66..765d0dc4 100644
    return DE265_OK;
  }
  
-@@ -483,6 +569,8 @@ void de265_image::release()
+@@ -485,6 +571,8 @@ void de265_image::release()
          }
      }
  
@@ -543,10 +543,10 @@ index 82078e66..765d0dc4 100644
  
    for (size_t i=0;i<slices.size();i++) {
 diff --git a/libde265/image.h b/libde265/image.h
-index 114f41e4..1c225f59 100644
+index 8114250..09ead89 100644
 --- a/libde265/image.h
 +++ b/libde265/image.h
-@@ -350,6 +350,15 @@ public:
+@@ -351,6 +351,15 @@ public:
    int width_confwin = 0, height_confwin = 0;
    int chroma_width_confwin = 0, chroma_height_confwin = 0;
  
@@ -562,7 +562,7 @@ index 114f41e4..1c225f59 100644
    // --- decoding info ---
  
    // If PicOutputFlag==false && PicState==UnusedForReference, image buffer is free.
-@@ -854,6 +863,128 @@ public:
+@@ -856,6 +865,128 @@ public:
    // --- value logging ---
  
    void printBlk(int x0,int y0, int cIdx, int log2BlkSize);
