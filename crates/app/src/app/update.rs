@@ -155,7 +155,12 @@ impl App {
                 Task::none()
             }
             Message::Video(frame_view::Interaction::Select(x, y)) => {
-                self.selected_pixel = Some((x, y));
+                self.click_block(x, y);
+                Task::none()
+            }
+            Message::UnlockBlock => {
+                self.locked_pixel = None;
+                self.rebuild_segments();
                 Task::none()
             }
             Message::Video(frame_view::Interaction::SetView { zoom, center }) => {
@@ -185,13 +190,13 @@ impl App {
             Message::PlayPause => {
                 match self.playback {
                     Playback::Stopped => self.start_play(false),
-                    _ => self.stop_play(),
+                    _ => self.pause(),
                 }
                 Task::none()
             }
             Message::FastPlay => {
                 match self.playback {
-                    Playback::Fast => self.stop_play(),
+                    Playback::Fast => self.pause(),
                     _ => self.start_play(true),
                 }
                 Task::none()
@@ -412,6 +417,13 @@ impl App {
         }
     }
 
+    /// Stops on the current frame. Playback does not fetch panel data, so
+    /// the visible panel needs it now.
+    fn pause(&mut self) {
+        self.stop_play();
+        self.request_panel_data();
+    }
+
     fn stop_play(&mut self) {
         if let Some(tx) = &self.worker {
             let _ = tx.send(Command::Stop);
@@ -547,6 +559,7 @@ impl App {
             }
             worker::Event::PlayEnded => {
                 self.playback = Playback::Stopped;
+                self.request_panel_data();
             }
             worker::Event::Sweep { done, total, batch } => {
                 if total > self.sweep_total {
@@ -598,7 +611,7 @@ impl App {
         self.current = 0;
         self.hovered_bar = None;
         self.hovered_pixel = None;
-        self.selected_pixel = None;
+        self.locked_pixel = None;
         self.headers = None;
         self.header_expanded.clear();
         self.header_filter.clear();
@@ -622,11 +635,24 @@ impl App {
         };
         let clamped = decode_index.min(index.frames.len() as u32 - 1);
         self.current = clamped;
-        self.selected_pixel = None;
         self.headers = None;
         self.request_frame(clamped);
         self.request_panel_data();
         Task::none()
+    }
+
+    /// Locks Block Info to the block at this pixel; a click on the locked
+    /// block unlocks it.
+    fn click_block(&mut self, x: u16, y: u16) {
+        let block = |x, y| {
+            let analysis = &self.frame.as_ref()?.analysis;
+            analysis.cu_at(x, y).map(|cu| cu.rect)
+        };
+        let unlock = self
+            .locked_pixel
+            .is_some_and(|(lx, ly)| block(lx, ly) == block(x, y));
+        self.locked_pixel = (!unlock).then_some((x, y));
+        self.rebuild_segments();
     }
 
     fn rebuild_segments(&mut self) {
@@ -634,6 +660,12 @@ impl App {
         let mut glyphs = Vec::new();
         if let Some(frame) = &self.frame {
             overlays::build_segments(&frame.analysis, &self.overlays, &mut segments, &mut glyphs);
+            if let Some(cu) = self
+                .locked_pixel
+                .and_then(|(x, y)| frame.analysis.cu_at(x, y))
+            {
+                overlays::push_lock_outline(cu.rect, &mut segments);
+            }
         }
         self.segments = Arc::new(segments);
         self.glyphs = Arc::new(glyphs);
@@ -708,5 +740,83 @@ impl App {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An app with an open 75-frame stream, and the commands it sends.
+    fn app() -> (App, std::sync::mpsc::Receiver<Command>) {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/h264_prog.mp4");
+        let (index, _) = streamlens_core::Indexer
+            .index(std::path::Path::new(path), |_| {})
+            .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (mut app, _) = App::new();
+        app.index = Some(Arc::new(index));
+        app.worker = Some(tx);
+        (app, rx)
+    }
+
+    #[test]
+    fn headers_load_when_playback_stops() {
+        let requested = |rx: &std::sync::mpsc::Receiver<Command>| {
+            rx.try_iter()
+                .filter_map(|c| match c {
+                    Command::Headers(i) => Some(i),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let (mut app, rx) = app();
+        app.tab = Tab::Headers;
+        app.headers = Some((0, Arc::new(Vec::new())));
+        app.playback = Playback::Playing;
+        app.current = 5;
+        app.pause();
+        assert_eq!(requested(&rx), [5]);
+
+        app.playback = Playback::Playing;
+        app.current = 74;
+        let _ = app.on_worker(worker::Event::PlayEnded);
+        assert_eq!(requested(&rx), [74]);
+    }
+
+    #[test]
+    fn a_click_locks_the_block_until_it_is_released() {
+        let (mut app, _rx) = app();
+        let mut session = streamlens_core::Session::open(
+            std::path::Path::new(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/h264_prog.mp4"
+            )),
+            |_| {},
+        )
+        .unwrap();
+        let _ = app.on_worker(worker::Event::Frame(session.frame(0).unwrap()));
+        let click = |app: &mut App, x, y| {
+            app.click_block(x, y);
+            app.locked_pixel
+        };
+
+        // The lock draws its outline, survives a step to another frame,
+        // and moves to another block on a click there.
+        let outline = {
+            assert!(app.segments.is_empty());
+            assert_eq!(click(&mut app, 40, 40), Some((40, 40)));
+            app.segments.len()
+        };
+        assert!(outline > 0);
+        let _ = app.select_frame(1);
+        let _ = app.on_worker(worker::Event::Frame(session.frame(1).unwrap()));
+        assert_eq!(app.locked_pixel, Some((40, 40)));
+        assert_eq!(app.segments.len(), outline);
+        assert_eq!(click(&mut app, 250, 200), Some((250, 200)));
+
+        // A second click anywhere in the locked macroblock unlocks it.
+        assert_eq!(click(&mut app, 241, 193), None);
+        assert!(app.segments.is_empty());
     }
 }
