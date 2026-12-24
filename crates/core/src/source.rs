@@ -136,7 +136,7 @@ impl AuReader {
             .frames
             .get(i as usize)
             .ok_or_else(|| Error::Pipeline(format!("frame {i} is not indexed yet")))?;
-        let data = match self.pending.take() {
+        let mut data = match self.pending.take() {
             Some(data) => data,
             None => loop {
                 let au = self
@@ -149,6 +149,16 @@ impl AuReader {
                 self.carry.extend_from_slice(au.data);
             },
         };
+        // The second field of a frame can be a packet of its own.
+        let mut read = rec.first_packet_bytes;
+        while read < rec.size_bytes {
+            let au = self
+                .demuxer
+                .read()?
+                .ok_or_else(|| Error::Pipeline(format!("end of file inside frame {i}")))?;
+            data.extend_from_slice(au.data);
+            read += au.coded_size;
+        }
         let data = match index.insertions.get(&i) {
             Some(ins) => splice_at(&data, ins.at as usize, &ins.bytes),
             None => data,
@@ -162,11 +172,11 @@ impl AuReader {
     }
 }
 
-/// Whether `au` is the packet of frame `rec`: same size, and the same DTS
+/// Whether `au` is the first packet of frame `rec`: same size, and the same DTS
 /// where there is one (HLS positions come from the demuxer, not a file),
 /// else the same file position (raw Annex B).
 fn is_frame(au: &AccessUnit<'_>, rec: &FrameRecord) -> bool {
-    au.coded_size == rec.size_bytes
+    au.coded_size == rec.first_packet_bytes
         && match (au.dts_ns, rec.dts) {
             (Some(a), Some(b)) => a == b,
             _ => au.file_offset == Some(rec.file_offset),
