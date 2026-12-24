@@ -9,7 +9,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${1:-$ROOT/target/release/streamlens}"
 OUT="${2:-$ROOT/target}"
-VERSION="$(grep -m1 '^version' "$ROOT/Cargo.toml" | cut -d'"' -f2)"
+# A release has the version of its tag; Cargo.toml does not change with it.
+if [ "${GITHUB_REF_TYPE:-}" = tag ]; then
+  VERSION="${GITHUB_REF_NAME#v}"
+else
+  VERSION="$(grep -m1 '^version' "$ROOT/Cargo.toml" | cut -d'"' -f2)"
+fi
 
 APP="$OUT/StreamLens.app"
 rm -rf "$APP"
