@@ -148,7 +148,7 @@ pub fn parse_slice_header<S: FieldSink>(
             if !short_term_ref_pic_set_sps_flag {
                 // Inline st_ref_pic_set.
                 let num = sps.short_term_ref_pic_sets.len() as u32;
-                short_term_rps = parse_st_ref_pic_set(r, num, &sps.short_term_ref_pic_sets)?;
+                short_term_rps = parse_st_ref_pic_set(r, num, num, &sps.short_term_ref_pic_sets)?;
             } else if sps.short_term_ref_pic_sets.len() > 1 {
                 let bits = ceil_log2(sps.short_term_ref_pic_sets.len() as u32);
                 let idx = r.u(bits, "short_term_ref_pic_set_idx")? as usize;
