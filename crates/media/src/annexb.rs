@@ -92,6 +92,9 @@ pub(crate) fn convert_sample(
         let len = len_bytes
             .iter()
             .fold(0usize, |acc, &b| (acc << 8) | b as usize);
+        if len == 0 {
+            return Err(malformed("empty NAL in sample"));
+        }
         pos += length_size;
         let nal = sample
             .get(pos..pos + len)

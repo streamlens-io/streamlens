@@ -520,3 +520,27 @@ fn decodes_after_a_change_of_the_parameter_sets() {
     // Windows refuses while the decoder thread has the file open.
     std::fs::remove_file(&path).ok();
 }
+
+/// Zeros in place of a sample (a hole in the file) read as NALs of length 0.
+#[test]
+fn decodes_after_a_sample_of_zeros() {
+    let name = "hevc_8bit.mp4";
+    let mut data = std::fs::read(fixture(name)).unwrap();
+    let session = Session::open(fixture(name), |_| {}).unwrap();
+    let index = session.index();
+    let hole = &index.frames[40];
+    let start = hole.file_offset as usize;
+    data[start..start + hole.size_bytes as usize].fill(0);
+    let path = std::env::temp_dir().join(format!("streamlens-hole-{}.mp4", std::process::id()));
+    std::fs::write(&path, data).unwrap();
+
+    let mut session = Session::open(&path, |_| {}).unwrap();
+    let damaged = session.index();
+    assert_eq!(damaged.frames.len(), index.frames.len() - 1);
+    assert_eq!(damaged.diagnostics.items.len(), 1);
+    for i in 0..damaged.frames.len() as u32 {
+        assert!(session.frame(i).is_ok(), "frame {i}");
+    }
+    // Windows refuses while the decoder thread has the file open.
+    std::fs::remove_file(&path).ok();
+}
