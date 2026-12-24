@@ -725,6 +725,7 @@ fn h264_pixels_match_ffmpeg() {
 fn h265_pixels_match_ffmpeg() {
     assert_pixels_match_ffmpeg("hevc_8bit.265", "yuv420p");
     assert_pixels_match_ffmpeg("hevc_slices.265", "yuv420p");
+    assert_pixels_match_ffmpeg("hevc_large_qp_delta.265", "yuv420p");
     assert_pixels_match_ffmpeg("hevc_10bit.mkv", "yuv420p10le");
 }
 

@@ -86,6 +86,11 @@ $FF -f lavfi -i "$SRC" -c:v libx265 -x265-params "bframes=2:keyint=25:sao=1" \
 $FF -f lavfi -i "$SRC" -frames:v 10 -c:v libx265 \
     -x265-params "bframes=2:slices=4:sao=1" -pix_fmt yuv420p hevc_slices.265
 
+# HEVC with cu_qp_delta_abs up to its limit of 26: flat blocks next to noise
+$FF -f lavfi -i "$SRC,geq=lum='if(lt(mod(X,64),32),128,random(1)*255)':cb=128:cr=128" \
+    -frames:v 2 -c:v libx265 -x265-params "aq-mode=1:aq-strength=3:qg-size=16" \
+    -pix_fmt yuv420p hevc_large_qp_delta.265
+
 # SEI messages from the encoders: HRD timing, HDR metadata, frame packing,
 # decoded picture hashes and user data (1 s each)
 SEI_SRC="testsrc2=size=320x240:rate=25:duration=1"
