@@ -6,6 +6,7 @@ use streamlens_types::FrameType;
 
 use crate::analyzer::{
     AuAnalyzer, AuSummary, Insertion, NalSummary, ParameterSetStore, RecordedNal, StreamProps,
+    Versions,
 };
 use crate::bitread::{BitReader, Recorder};
 use crate::diag::{Diagnostics, Severity};
@@ -16,10 +17,10 @@ use crate::nal::{iter_nals, unescape_rbsp};
 
 #[derive(Default)]
 pub struct H264Analyzer {
-    sps: HashMap<u32, Sps>,
-    pps: HashMap<u32, Pps>,
+    sps: HashMap<u32, Versions<Sps>>,
+    pps: HashMap<u32, Versions<Pps>>,
     /// SPS referenced by the last activated PPS (SEI parsing context).
-    active_sps: Option<u32>,
+    active_sps: Versions<u32>,
     poc_state: PocState,
     dpb: Dpb,
     /// POC from which on pictures are correct when decoding starts at the
@@ -57,11 +58,11 @@ impl H264Analyzer {
     }
 
     pub fn sps(&self, id: u32) -> Option<&Sps> {
-        self.sps.get(&id)
+        self.sps.get(&id)?.latest()
     }
 
     pub fn pps(&self, id: u32) -> Option<&Pps> {
-        self.pps.get(&id)
+        self.pps.get(&id)?.latest()
     }
 }
 
@@ -108,10 +109,13 @@ impl AuAnalyzer for H264Analyzer {
                 match header.nal_type {
                     NalType::Sps => {
                         let sps = h264::sps::parse_sps(&mut r)?;
-                        self.active_sps.get_or_insert(sps.seq_parameter_set_id);
+                        if self.active_sps.latest().is_none() {
+                            self.active_sps.set(decode_index, sps.seq_parameter_set_id);
+                        }
                         self.param_sets
                             .insert(raw_type, sps.seq_parameter_set_id, nal.bytes);
-                        self.sps.insert(sps.seq_parameter_set_id, sps);
+                        let versions = self.sps.entry(sps.seq_parameter_set_id).or_default();
+                        versions.set(decode_index, sps);
                     }
                     NalType::Pps => {
                         let pps = h264::pps::parse_pps(&mut r)?;
@@ -122,13 +126,14 @@ impl AuAnalyzer for H264Analyzer {
                                 id: pps.seq_parameter_set_id,
                             });
                         }
-                        self.active_sps = Some(pps.seq_parameter_set_id);
+                        self.active_sps.set(decode_index, pps.seq_parameter_set_id);
                         self.param_sets
                             .insert(raw_type, pps.pic_parameter_set_id, nal.bytes);
-                        self.pps.insert(pps.pic_parameter_set_id, pps);
+                        let versions = self.pps.entry(pps.pic_parameter_set_id).or_default();
+                        versions.set(decode_index, pps);
                     }
                     NalType::Sei => {
-                        let sps = self.active_sps.and_then(|id| self.sps.get(&id));
+                        let sps = self.active_sps.latest().and_then(|id| self.sps(*id));
                         for msg in h264::sei::parse_sei(&mut r, sps)? {
                             if let SeiPayload::RecoveryPoint {
                                 recovery_frame_cnt: cnt,
@@ -164,9 +169,9 @@ impl AuAnalyzer for H264Analyzer {
         let (nal_header, sh) = first_slice?;
         let is_idr = nal_header.nal_type == NalType::SliceIdr;
         let is_ref = nal_header.nal_ref_idc != 0;
-        let pps = self.pps.get(&sh.pic_parameter_set_id)?.clone();
-        let sps = self.sps.get(&pps.seq_parameter_set_id)?.clone();
-        self.active_sps = Some(pps.seq_parameter_set_id);
+        let pps = self.pps(sh.pic_parameter_set_id)?.clone();
+        let sps = self.sps(pps.seq_parameter_set_id)?.clone();
+        self.active_sps.set(decode_index, pps.seq_parameter_set_id);
 
         let frame_type = match sh.slice_type {
             SliceType::I | SliceType::Si => FrameType::I,
@@ -269,7 +274,7 @@ impl AuAnalyzer for H264Analyzer {
     }
 
     fn stream_props(&self) -> Option<StreamProps> {
-        let sps = self.active_sps.and_then(|id| self.sps.get(&id))?;
+        let sps = self.active_sps.latest().and_then(|id| self.sps(*id))?;
         Some(StreamProps {
             profile: sps.profile_name().to_string(),
             level: format!("{}.{}", sps.level_idc / 10, sps.level_idc % 10),
@@ -288,7 +293,9 @@ impl AuAnalyzer for H264Analyzer {
         })
     }
 
-    fn record_au(&self, au: &[u8]) -> Vec<RecordedNal> {
+    fn record_au(&self, decode_index: u32, au: &[u8]) -> Vec<RecordedNal> {
+        let sps_at = |id| self.sps.get(&id)?.at(decode_index);
+        let pps_at = |id| self.pps.get(&id)?.at(decode_index);
         let mut out = Vec::new();
         for nal in iter_nals(au) {
             if nal.bytes.is_empty() {
@@ -313,7 +320,7 @@ impl AuAnalyzer for H264Analyzer {
                         r.rbsp_trailing_bits()?;
                     }
                     NalType::Sei => {
-                        let sps = self.active_sps.and_then(|id| self.sps.get(&id));
+                        let sps = self.active_sps.at(decode_index).and_then(|id| sps_at(*id));
                         h264::sei::parse_sei(&mut r, sps)?;
                         r.rbsp_trailing_bits()?;
                     }
@@ -322,15 +329,12 @@ impl AuAnalyzer for H264Analyzer {
                         peek.ue("first_mb_in_slice")?;
                         peek.ue("slice_type")?;
                         let pps_id = peek.ue("pic_parameter_set_id")?;
-                        let pps =
-                            self.pps
-                                .get(&pps_id)
-                                .ok_or(crate::Error::MissingParameterSet {
-                                    what: "slice",
-                                    referenced: "PPS",
-                                    id: pps_id,
-                                })?;
-                        let sps = self.sps.get(&pps.seq_parameter_set_id).ok_or(
+                        let pps = pps_at(pps_id).ok_or(crate::Error::MissingParameterSet {
+                            what: "slice",
+                            referenced: "PPS",
+                            id: pps_id,
+                        })?;
+                        let sps = sps_at(pps.seq_parameter_set_id).ok_or(
                             crate::Error::MissingParameterSet {
                                 what: "PPS",
                                 referenced: "SPS",
@@ -376,22 +380,18 @@ impl H264Analyzer {
         peek.ue("slice_type")?;
         let pps_id = peek.ue("pic_parameter_set_id")?;
 
-        let pps = self
-            .pps
-            .get(&pps_id)
+        let pps = self.pps(pps_id).ok_or(crate::Error::MissingParameterSet {
+            what: "slice",
+            referenced: "PPS",
+            id: pps_id,
+        })?;
+        let sps = self
+            .sps(pps.seq_parameter_set_id)
             .ok_or(crate::Error::MissingParameterSet {
-                what: "slice",
-                referenced: "PPS",
-                id: pps_id,
+                what: "PPS",
+                referenced: "SPS",
+                id: pps.seq_parameter_set_id,
             })?;
-        let sps =
-            self.sps
-                .get(&pps.seq_parameter_set_id)
-                .ok_or(crate::Error::MissingParameterSet {
-                    what: "PPS",
-                    referenced: "SPS",
-                    id: pps.seq_parameter_set_id,
-                })?;
         h264::slice::parse_slice_header(r, header, sps, pps)
     }
 }

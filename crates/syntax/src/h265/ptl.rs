@@ -3,7 +3,7 @@
 use crate::bitread::{BitReader, FieldSink};
 use crate::Error;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProfileTierLevel {
     pub general_profile_space: u8,
     pub general_tier_flag: bool,
