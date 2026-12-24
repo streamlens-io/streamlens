@@ -17,7 +17,7 @@ set -euo pipefail
 FFMPEG_REPO=https://github.com/FFmpeg/FFmpeg.git
 FFMPEG_COMMIT=1041abdc962f4cc4f394aa8de9dc5236c0c3b9e7 # n8.1.3
 LIBDE265_REPO=https://github.com/strukturag/libde265.git
-LIBDE265_COMMIT=4dd701fffac01632ffd5cabc5ef10deb56accba1
+LIBDE265_COMMIT=ba62bf4cfb3242f3bf0a45617ff09e35236e4d82 # v1.1.3
 MBEDTLS_VERSION=3.6.8 # LTS
 MBEDTLS_SHA256=bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b
 

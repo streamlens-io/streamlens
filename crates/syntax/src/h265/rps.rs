@@ -29,8 +29,10 @@ struct RefPicSets {
     st_curr_after: Vec<i32>,
     /// Short-term following (not used by current): for DPB retention.
     st_foll: Vec<i32>,
-    /// Long-term used by current.
-    lt_curr: Vec<i32>,
+    /// Long-term used by current; `None` when the DPB has no such picture.
+    lt_curr: Vec<Option<i32>>,
+    /// Long-term following: for DPB retention.
+    lt_foll: Vec<i32>,
 }
 
 impl Dpb {
@@ -135,35 +137,29 @@ impl Dpb {
                 .map(|(&d, _)| current_poc + d),
         );
 
-        // LtCurr: long-term entries used_by_curr.
-        // Resolve LSB-only POC by wrapping around log2_max_poc_lsb.
-        let lt_curr: Vec<i32> = lt_entries
-            .iter()
-            .filter(|e| e.used_by_curr)
-            .map(|e| {
-                if e.delta_poc_msb_present {
-                    // delta_poc_msb_cycle_lt gives the offset in units of MaxPicOrderCntLsb.
-                    current_poc
-                        - e.delta_poc_msb_cycle_lt as i32 * max_poc_lsb
-                        - (current_poc & (max_poc_lsb - 1))
-                        + e.poc_lsb as i32
-                } else {
-                    // Only LSB: find the DPB entry whose POC LSB matches.
-                    let lsb = e.poc_lsb as i32;
-                    self.pics
-                        .iter()
-                        .min_by_key(|p| ((p.poc & (max_poc_lsb - 1)) - lsb).abs())
-                        .map(|p| p.poc)
-                        .unwrap_or(lsb)
-                }
-            })
-            .collect();
+        // Long-term entries with only the POC LSB name the picture in the DPB
+        // that has it.
+        let lt_poc = |e: &LtEntry| {
+            let lsb = e.poc_lsb as i32;
+            if e.delta_poc_msb_present {
+                let msb = current_poc & !(max_poc_lsb - 1);
+                let cycles = e.delta_poc_msb_cycle_lt as i32;
+                Some(msb.wrapping_sub(cycles.wrapping_mul(max_poc_lsb)) + lsb)
+            } else {
+                let mut pocs = self.pics.iter().map(|p| p.poc);
+                pocs.find(|poc| poc & (max_poc_lsb - 1) == lsb)
+            }
+        };
+        let (curr, foll): (Vec<_>, Vec<_>) = lt_entries.iter().partition(|e| e.used_by_curr);
+        let lt_curr = curr.into_iter().map(lt_poc).collect();
+        let lt_foll = foll.into_iter().filter_map(lt_poc).collect();
 
         RefPicSets {
             st_curr_before,
             st_curr_after,
             st_foll,
             lt_curr,
+            lt_foll,
         }
     }
 
@@ -178,61 +174,33 @@ impl Dpb {
             return [Vec::new(), Vec::new()];
         }
 
-        // Default list construction (8.3.4).
-        // L0: StCurrBefore, StCurrAfter, LtCurr, cycled.
-        // L1: StCurrAfter, StCurrBefore, LtCurr, cycled.
-        let poc_to_di = |poc: i32| -> Option<u32> {
-            self.pics
-                .iter()
-                .find(|p| p.poc == poc)
-                .map(|p| p.decode_index)
+        // A picture that is missing keeps its place while the lists are built,
+        // because the entries of a modification count it too.
+        let find = |poc: i32| -> Option<u32> {
+            let pic = self.pics.iter().find(|p| p.poc == poc)?;
+            Some(pic.decode_index)
         };
+        let before: Vec<_> = sets.st_curr_before.iter().map(|&p| find(p)).collect();
+        let after: Vec<_> = sets.st_curr_after.iter().map(|&p| find(p)).collect();
+        let lt: Vec<_> = sets.lt_curr.iter().map(|p| p.and_then(find)).collect();
 
-        let before: Vec<u32> = sets
-            .st_curr_before
-            .iter()
-            .filter_map(|&p| poc_to_di(p))
-            .collect();
-        let after: Vec<u32> = sets
-            .st_curr_after
-            .iter()
-            .filter_map(|&p| poc_to_di(p))
-            .collect();
-        let lt: Vec<u32> = sets.lt_curr.iter().filter_map(|&p| poc_to_di(p)).collect();
-
-        let build = |prio0: &[u32], prio1: &[u32], max: u32| -> Vec<u32> {
-            let mut list: Vec<u32> = prio0.to_vec();
-            list.extend_from_slice(prio1);
-            list.extend_from_slice(&lt);
-            // Cycle if list is shorter than num_ref_idx_active.
-            if !list.is_empty() {
-                let orig_len = list.len();
-                while (list.len() as u32) < max {
-                    let idx = list.len() % orig_len;
-                    let v = list[idx];
-                    list.push(v);
-                }
+        // (8-8) to (8-11): the pictures in order of priority, repeated until
+        // the list is full; a modification picks its entries from there.
+        let build = |x: usize, first: &[Option<u32>], second: &[Option<u32>]| -> Vec<u32> {
+            let all = [first, second, &lt].concat();
+            let pick = |i: usize| (!all.is_empty()).then(|| all[i % all.len()])?;
+            let n = num_ref_idx_active[x] as usize;
+            match &ref_pic_list_mod[x][..] {
+                [] => (0..n).filter_map(pick).collect(),
+                entries => entries.iter().filter_map(|&e| pick(e as usize)).collect(),
             }
-            list.truncate(max as usize);
-            list
         };
-
-        let n0 = num_ref_idx_active[0];
-        let n1 = num_ref_idx_active[1];
-
-        let mut l0 = build(&before, &after, n0);
-        let mut l1 = if slice_type == SliceType::B {
-            build(&after, &before, n1)
+        let l0 = build(0, &before, &after);
+        let l1 = if slice_type == SliceType::B {
+            build(1, &after, &before)
         } else {
             Vec::new()
         };
-
-        // Apply ref_pic_list_modification (8.3.4.1).
-        apply_rpl_mod(&mut l0, &ref_pic_list_mod[0], n0);
-        if slice_type == SliceType::B {
-            apply_rpl_mod(&mut l1, &ref_pic_list_mod[1], n1);
-        }
-
         [l0, l1]
     }
 
@@ -243,7 +211,8 @@ impl Dpb {
             .iter()
             .chain(&sets.st_curr_after)
             .chain(&sets.st_foll)
-            .chain(&sets.lt_curr)
+            .chain(&sets.lt_foll)
+            .chain(sets.lt_curr.iter().flatten())
             .copied()
             .collect();
 
@@ -266,19 +235,76 @@ impl Dpb {
     }
 }
 
-/// Apply ref_pic_list_modification entries: each entry[i] is an index into the
-/// combined (before+after+lt) pool; reorder `list` accordingly.
-fn apply_rpl_mod(list: &mut Vec<u32>, mods: &[u32], num_active: u32) {
-    if mods.is_empty() {
-        return;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Feeds a P picture that keeps `kept` (POC deltas, used by the current
+    /// picture or not) and returns its L0.
+    fn p_picture(
+        dpb: &mut Dpb,
+        poc: i32,
+        kept: &[(i32, bool)],
+        long_term: &[LtEntry],
+        modification: &[u32],
+    ) -> Vec<u32> {
+        let rps = ShortTermRefPicSet {
+            delta_poc_s0: kept.iter().map(|k| k.0).collect(),
+            used_by_curr_s0: kept.iter().map(|k| k.1).collect(),
+            ..Default::default()
+        };
+        let lists = [modification.to_vec(), Vec::new()];
+        let [l0, _] = dpb.process(
+            NalType::TrailR,
+            poc,
+            &rps,
+            long_term,
+            SliceType::P,
+            &[1, 0],
+            &lists,
+            16,
+            4,
+        );
+        l0
     }
-    let pool: Vec<u32> = list.clone();
-    list.resize(num_active as usize, 0);
-    for (i, &idx) in mods.iter().enumerate() {
-        if let Some(&di) = pool.get(idx as usize) {
-            if i < list.len() {
-                list[i] = di;
-            }
+
+    fn long_term(poc_lsb: u32, used_by_curr: bool) -> LtEntry {
+        LtEntry {
+            poc_lsb,
+            used_by_curr,
+            delta_poc_msb_present: false,
+            delta_poc_msb_cycle_lt: 0,
         }
+    }
+
+    #[test]
+    fn modification_picks_from_all_pictures() {
+        let mut dpb = Dpb::default();
+        p_picture(&mut dpb, 0, &[], &[], &[]);
+        p_picture(&mut dpb, 1, &[(-1, true)], &[], &[]);
+        p_picture(&mut dpb, 2, &[(-1, true), (-2, true)], &[], &[]);
+        // One active entry: the third picture of the set, POC 0.
+        let kept = [(-1, true), (-2, true), (-3, true)];
+        assert_eq!(p_picture(&mut dpb, 3, &kept, &[], &[2]), [0]);
+        // POC 2 is the third entry also if the second one (POC 9) is missing.
+        let kept = [(-1, true), (5, true), (-2, true)];
+        assert_eq!(p_picture(&mut dpb, 4, &kept, &[], &[2]), [2]);
+    }
+
+    #[test]
+    fn long_term_pictures_match_exactly_and_stay() {
+        let mut dpb = Dpb::default();
+        p_picture(&mut dpb, 0, &[], &[], &[]);
+        // Picture 1 keeps POC 0 but does not use it.
+        assert_eq!(p_picture(&mut dpb, 1, &[], &[long_term(0, false)], &[]), []);
+        assert_eq!(
+            p_picture(&mut dpb, 2, &[(-1, false)], &[long_term(0, true)], &[]),
+            [0]
+        );
+        // No picture has the LSB 7.
+        assert_eq!(
+            p_picture(&mut dpb, 3, &[(-1, false)], &[long_term(7, true)], &[]),
+            []
+        );
     }
 }

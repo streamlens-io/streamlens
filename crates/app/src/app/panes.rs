@@ -33,8 +33,11 @@ impl App {
 
     pub(super) fn video_pane(&self) -> Element<'_, Message> {
         // Stage planes are captured lazily: clicking a stage tab enables
-        // capture and re-decodes. 8-bit only (decoder patch limitation).
-        let obtainable = self.frame.as_ref().is_some_and(|f| f.image.bit_depth == 8);
+        // capture and re-decodes.
+        let obtainable = self
+            .frame
+            .as_ref()
+            .is_some_and(|f| f.analysis.stages_supported);
         let available = |stage: Stage| stage == Stage::Decoded || obtainable;
         let mut stage_tabs = row![].spacing(2).padding(2);
         for stage in Stage::ALL {
@@ -45,7 +48,7 @@ impl App {
                     Message::SetStage(stage),
                 ));
             } else {
-                // Unavailable (no frame / >8-bit): dimmed, no action.
+                // Unavailable (no frame / format): dimmed, no action.
                 stage_tabs = stage_tabs.push(
                     button(text(stage.label()).size(12))
                         .padding([3, 8])
@@ -80,7 +83,7 @@ impl App {
         .width(Fill)
         .height(Fill);
 
-        let caption: Element<'_, Message> = match self.hovered_pixel.or(self.selected_pixel) {
+        let caption: Element<'_, Message> = match self.hovered_pixel.or(self.locked_pixel) {
             Some((x, y)) => {
                 let block = match self.block_coords(x, y) {
                     Some((unit, bx, by)) => format!(" · {unit} ({bx}, {by})"),
@@ -100,10 +103,10 @@ impl App {
         column![stage_tabs.wrap(), view, caption].into()
     }
 
-    /// Block Info pane: magnified view of the block under the cursor, with
-    /// everything known about it below (follows hover).
+    /// Block Info pane: magnified view of the locked block, or else the one
+    /// under the cursor, with everything known about it below.
     pub(super) fn block_pane(&self) -> Element<'_, Message> {
-        let pixel = self.hovered_pixel.or(self.selected_pixel);
+        let pixel = self.locked_pixel.or(self.hovered_pixel);
         let analysis = self.frame.as_ref().map(|f| &*f.analysis);
         column![
             self.block_magnifier(pixel),
@@ -113,8 +116,7 @@ impl App {
     }
 
     /// The magnifier on top of the Block Info pane. Zooms to the coding unit
-    /// under the cursor; outside any coding unit it just magnifies around
-    /// the cursor.
+    /// at the pixel; outside any coding unit it just magnifies around it.
     fn block_magnifier(&self, pixel: Option<(u16, u16)>) -> Element<'_, Message> {
         let (Some((x, y)), Some(frame)) = (pixel, self.frame.as_ref()) else {
             return column![].height(0).into();
@@ -128,6 +130,11 @@ impl App {
                 (r.x as f32 + r.w as f32 / 2.0, r.y as f32 + r.h as f32 / 2.0),
             ),
             None => (format!("({x}, {y})"), 8.0, (x as f32, y as f32)),
+        };
+        let caption = if self.locked_pixel.is_some() {
+            format!("{caption} · locked, Esc unlocks")
+        } else {
+            caption
         };
         column![
             text(caption).size(11),

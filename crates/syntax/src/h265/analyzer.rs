@@ -206,6 +206,7 @@ impl AuAnalyzer for H265Analyzer {
         };
 
         Some(AuSummary {
+            second_field: false,
             frame_type,
             is_idr,
             restarts_poc: no_rasl_output,
