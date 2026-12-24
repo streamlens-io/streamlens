@@ -185,13 +185,13 @@ impl App {
             Message::PlayPause => {
                 match self.playback {
                     Playback::Stopped => self.start_play(false),
-                    _ => self.stop_play(),
+                    _ => self.pause(),
                 }
                 Task::none()
             }
             Message::FastPlay => {
                 match self.playback {
-                    Playback::Fast => self.stop_play(),
+                    Playback::Fast => self.pause(),
                     _ => self.start_play(true),
                 }
                 Task::none()
@@ -412,6 +412,13 @@ impl App {
         }
     }
 
+    /// Stops on the current frame. Playback does not fetch panel data, so
+    /// the visible panel needs it now.
+    fn pause(&mut self) {
+        self.stop_play();
+        self.request_panel_data();
+    }
+
     fn stop_play(&mut self) {
         if let Some(tx) = &self.worker {
             let _ = tx.send(Command::Stop);
@@ -547,6 +554,7 @@ impl App {
             }
             worker::Event::PlayEnded => {
                 self.playback = Playback::Stopped;
+                self.request_panel_data();
             }
             worker::Event::Sweep { done, total, batch } => {
                 if total > self.sweep_total {
@@ -708,5 +716,47 @@ impl App {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An app with an open 75-frame stream, and the commands it sends.
+    fn app() -> (App, std::sync::mpsc::Receiver<Command>) {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/h264_prog.mp4");
+        let (index, _) = streamlens_core::Indexer
+            .index(std::path::Path::new(path), |_| {})
+            .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (mut app, _) = App::new();
+        app.index = Some(Arc::new(index));
+        app.worker = Some(tx);
+        (app, rx)
+    }
+
+    #[test]
+    fn headers_load_when_playback_stops() {
+        let requested = |rx: &std::sync::mpsc::Receiver<Command>| {
+            rx.try_iter()
+                .filter_map(|c| match c {
+                    Command::Headers(i) => Some(i),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let (mut app, rx) = app();
+        app.tab = Tab::Headers;
+        app.headers = Some((0, Arc::new(Vec::new())));
+        app.playback = Playback::Playing;
+        app.current = 5;
+        app.pause();
+        assert_eq!(requested(&rx), [5]);
+
+        app.playback = Playback::Playing;
+        app.current = 74;
+        let _ = app.on_worker(worker::Event::PlayEnded);
+        assert_eq!(requested(&rx), [74]);
     }
 }
