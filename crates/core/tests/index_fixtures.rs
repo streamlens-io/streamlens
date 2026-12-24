@@ -354,3 +354,26 @@ fn h265_spliced_streams_keep_the_display_order() {
         assert_eq!(order, expected, "{name}");
     }
 }
+
+/// A download that stopped: the last sample is not complete.
+#[test]
+fn indexes_the_frames_of_a_cut_off_mp4() {
+    let path = std::env::temp_dir().join(format!("streamlens-cut-{}.mp4", std::process::id()));
+    let status = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(fixture("h264_prog.mp4"))
+        .args(["-c", "copy", "-movflags", "+faststart"])
+        .arg(&path)
+        .status()
+        .expect("ffmpeg available");
+    assert!(status.success());
+    let last = Indexer.index(&*path, |_| {}).unwrap().0.frames[40].clone();
+    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_len(last.file_offset + 10).unwrap();
+    let index = Indexer.index(&*path, |_| {});
+    std::fs::remove_file(&path).unwrap();
+
+    let index = index.expect("index").0;
+    assert_eq!(index.frames.len(), 40);
+    assert!(!index.diagnostics.items.is_empty());
+}
