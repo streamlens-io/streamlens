@@ -854,7 +854,43 @@ fn h265_pixels_match_ffmpeg() {
     assert_pixels_match_ffmpeg("hevc_8bit.265", "yuv420p");
     assert_pixels_match_ffmpeg("hevc_slices.265", "yuv420p");
     assert_pixels_match_ffmpeg("hevc_large_qp_delta.265", "yuv420p");
+    assert_pixels_match_ffmpeg("hevc_444_high_qp.265", "yuv444p");
+    assert_pixels_match_ffmpeg("hevc_scaling_lists.265", "yuv420p");
+    assert_pixels_match_ffmpeg("hevc_scaling_lists_444.265", "yuv444p");
     assert_pixels_match_ffmpeg("hevc_10bit.mkv", "yuv420p10le");
+}
+
+/// x265 cannot set `transform_skip_rotation_enabled_flag`, so this test adds
+/// it to the SPS. The pictures change, but both decoders must agree.
+#[test]
+fn h265_rotated_transform_skip_matches_ffmpeg() {
+    let stream = std::fs::read(fixture("hevc_transform_skip.265")).expect("read fixture");
+    let sps = stream
+        .windows(5)
+        .position(|w| w == [0, 0, 0, 1, 33 << 1])
+        .expect("SPS")
+        + 4;
+    let end = sps
+        + stream[sps..]
+            .windows(4)
+            .position(|w| w == [0, 0, 0, 1])
+            .expect("end of the SPS");
+    // The SPS ends with sps_extension_present_flag = 0 and the trailing bits.
+    let last = *stream[sps..end].last().unwrap();
+    let stop = last.trailing_zeros();
+    assert!(stop < 7 && last >> (stop + 1) & 1 == 0, "no SPS extension");
+    let mut tail = BitWriter::default();
+    tail.u(7 - stop - 1, u32::from(last >> (stop + 2)));
+    tail.u(1, 1); // sps_extension_present_flag
+    tail.u(8, 0x80); // sps_range_extension_flag only
+    tail.u(9, 0x100); // transform_skip_rotation_enabled_flag only
+    tail.u(1, 1); // rbsp_stop_one_bit
+
+    let patched = [&stream[..end - 1], &tail.bytes, &stream[end..]].concat();
+    let path = std::env::temp_dir().join(format!("streamlens-rotation-{}.265", std::process::id()));
+    std::fs::write(&path, patched).expect("write stream");
+    assert_pixels_match_ffmpeg(path.to_str().unwrap(), "yuv420p");
+    std::fs::remove_file(path).expect("remove stream");
 }
 
 // ─── H.265 stage planes and internals tests ────────────────────────────────────
