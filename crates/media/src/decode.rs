@@ -12,10 +12,10 @@ pub struct Picture {
     pub analysis: FrameAnalysis,
 }
 
-/// An analysis decoder, fed Annex B access units in decode order. Pictures
-/// come out in display order; a picture the decoder cannot produce (e.g. a
-/// leading picture whose references precede the first keyframe fed) is
-/// simply never output.
+/// An analysis decoder, fed Annex B access units in decode order.
+/// Pictures can come out in any order; a picture the decoder cannot produce
+/// (e.g. a leading picture whose references precede the first keyframe fed)
+/// is simply never output.
 pub trait Decoder: Send {
     /// Decodes one access unit and appends every picture that became ready.
     fn decode(&mut self, au: &[u8], tag: u32, out: &mut Vec<Picture>) -> Result<(), Error>;

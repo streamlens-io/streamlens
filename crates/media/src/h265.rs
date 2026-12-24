@@ -479,6 +479,7 @@ fn build_analysis(
         cus: cus_arena,
         pus: pus_arena,
         tus: tus_arena,
+        stages_supported: bit_depth <= 8,
         stages,
     }
 }

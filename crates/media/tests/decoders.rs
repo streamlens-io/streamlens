@@ -2,13 +2,13 @@
 //! stage planes, and bit-exact pixels against the ffmpeg CLI.
 
 use streamlens_media::{open_decoder, Demuxer, Picture};
-use streamlens_types::analysis::{FrameAnalysis, Rect, Subsampling};
+use streamlens_types::analysis::{FrameAnalysis, PlanarImage, Rect, Subsampling};
 
 fn fixture(name: &str) -> std::path::PathBuf {
     std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures")).join(name)
 }
 
-/// Decodes a whole fixture; pictures in output (display) order. Each AU is
+/// Decodes a whole fixture; pictures in the order they come out. Each AU is
 /// tagged with its decode index.
 fn decode_all(name: &str, stages: bool) -> Vec<Picture> {
     decode_all_counting(name, stages).0
@@ -41,7 +41,8 @@ fn decode_all_counting(name: &str, stages: bool) -> (Vec<Picture>, u32) {
 /// display order.
 fn ffmpeg_frames(name: &str, pix_fmt: &str, frame_bytes: usize) -> Vec<Vec<u8>> {
     let out = std::process::Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
+        // Without the flag, FFmpeg can round the left crop down (x86).
+        .args(["-v", "error", "-flags", "unaligned", "-i"])
         .arg(fixture(name))
         .args(["-f", "rawvideo", "-pix_fmt", pix_fmt, "-"])
         .output()
@@ -53,16 +54,38 @@ fn ffmpeg_frames(name: &str, pix_fmt: &str, frame_bytes: usize) -> Vec<Vec<u8>> 
         .collect()
 }
 
+/// The decode index of every frame of [`ffmpeg_frames`]: the rank of its
+/// packet in the file.
+fn ffmpeg_decode_indices(name: &str) -> Vec<u32> {
+    let out = std::process::Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0"])
+        .args(["-show_entries", "frame=pkt_pos", "-of", "csv=p=0"])
+        .arg(fixture(name))
+        .output()
+        .expect("ffprobe available");
+    assert!(out.status.success(), "ffprobe failed on {name}");
+    let positions: Vec<u64> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| l.trim_end_matches(',').parse().expect("packet position"))
+        .collect();
+    let rank = |pos| positions.iter().filter(|p| **p < pos).count() as u32;
+    positions.iter().map(|p| rank(*p)).collect()
+}
+
 fn assert_pixels_match_ffmpeg(name: &str, pix_fmt: &str) {
     let pictures = decode_all(name, false);
     let frame_bytes: usize = pictures[0].image.planes.iter().map(Vec::len).sum();
     let reference = ffmpeg_frames(name, pix_fmt, frame_bytes);
     assert_eq!(pictures.len(), reference.len(), "{name}: frame count");
-    for (i, (p, r)) in pictures.iter().zip(&reference).enumerate() {
+    let decode_indices = ffmpeg_decode_indices(name);
+    assert_eq!(decode_indices.len(), reference.len(), "{name}: frame count");
+    for (i, r) in decode_indices.into_iter().zip(&reference) {
+        let p = pictures.iter().find(|p| p.tag == i);
+        let p = p.unwrap_or_else(|| panic!("{name}: no picture {i}"));
         assert!(
             p.image.planes.concat() == *r,
-            "{name}: output frame {i} (tag {}) differs from ffmpeg",
-            p.tag
+            "{name}: picture {i} differs from ffmpeg"
         );
     }
 }
@@ -619,22 +642,30 @@ impl BitWriter {
     }
 }
 
-/// Field pictures, 32x32, all I_PCM macroblocks: one access unit per field.
-/// x264 cannot make field pictures.
-fn h264_field_access_units(frames: u32) -> Vec<Vec<u8>> {
+/// SPS and PPS of 32x32 pictures. `poc_lsb_bits` selects a
+/// pic_order_cnt_lsb in every slice; `None` puts the output in decode order.
+fn h264_parameter_sets(fields: bool, poc_lsb_bits: Option<u32>) -> Vec<u8> {
     let mut sps = BitWriter::default();
     sps.u(8, 77); // profile_idc: Main
     sps.u(8, 0); // constraint flags
     sps.u(8, 30); // level_idc
     sps.ue(0); // seq_parameter_set_id
     sps.ue(0); // log2_max_frame_num_minus4
-    sps.ue(2); // pic_order_cnt_type
+    match poc_lsb_bits {
+        Some(bits) => {
+            sps.ue(0); // pic_order_cnt_type
+            sps.ue(bits - 4); // log2_max_pic_order_cnt_lsb_minus4
+        }
+        None => sps.ue(2), // pic_order_cnt_type
+    }
     sps.ue(1); // max_num_ref_frames
     sps.u(1, 0); // gaps_in_frame_num_value_allowed_flag
     sps.ue(1); // pic_width_in_mbs_minus1
-    sps.ue(0); // pic_height_in_map_units_minus1
-    sps.u(1, 0); // frame_mbs_only_flag
-    sps.u(1, 0); // mb_adaptive_frame_field_flag
+    sps.ue(if fields { 0 } else { 1 }); // pic_height_in_map_units_minus1
+    sps.u(1, !fields as u32); // frame_mbs_only_flag
+    if fields {
+        sps.u(1, 0); // mb_adaptive_frame_field_flag
+    }
     sps.u(1, 1); // direct_8x8_inference_flag
     sps.u(1, 0); // frame_cropping_flag
     sps.u(1, 0); // vui_parameters_present_flag
@@ -656,7 +687,24 @@ fn h264_field_access_units(frames: u32) -> Vec<Vec<u8>> {
     pps.u(1, 0); // constrained_intra_pred_flag
     pps.u(1, 0); // redundant_pic_cnt_present_flag
 
-    let mut units = vec![[sps.nal(0x67), pps.nal(0x68)].concat()];
+    [sps.nal(0x67), pps.nal(0x68)].concat()
+}
+
+/// The macroblocks of a slice: `count` I_PCM ones with one value.
+fn pcm_macroblocks(slice: &mut BitWriter, count: u32, value: u32) {
+    for mb in 0..count {
+        slice.ue(25); // mb_type: I_PCM
+        slice.align();
+        for _ in 0..384 {
+            slice.u(8, value + mb);
+        }
+    }
+}
+
+/// Field pictures, 32x32, all I_PCM macroblocks: one access unit per field.
+/// x264 cannot make field pictures.
+fn h264_field_access_units(frames: u32) -> Vec<Vec<u8>> {
+    let mut units = vec![h264_parameter_sets(true, None)];
     for field in 0..2 * frames {
         let bottom = field % 2;
         let mut slice = BitWriter::default();
@@ -673,13 +721,7 @@ fn h264_field_access_units(frames: u32) -> Vec<Vec<u8>> {
             slice.u(1, 0); // adaptive_ref_pic_marking_mode_flag
         }
         slice.ue(0); // slice_qp_delta: se(0)
-        for mb in 0..2 {
-            slice.ue(25); // mb_type: I_PCM
-            slice.align();
-            for _ in 0..384 {
-                slice.u(8, 16 + field * 8 + mb);
-            }
-        }
+        pcm_macroblocks(&mut slice, 2, 16 + field * 8);
         // The first field is an IDR picture, the second one cannot be.
         let nal = slice.nal(if bottom == 0 { 0x65 } else { 0x61 });
         if field == 0 {
@@ -715,10 +757,96 @@ fn h264_analysis_covers_both_fields() {
     }
 }
 
+/// Without a reorder depth in the SPS, the decoder cannot know that picture
+/// 3 comes before picture 2 until it sees it.
+#[test]
+fn h264_without_reorder_depth_keeps_every_picture() {
+    let pocs = [0, 8, 4, 2, 6, 16, 12, 10, 14];
+    let mut decoder = open_decoder(streamlens_types::Codec::H264, false).expect("open decoder");
+    let mut pictures = Vec::new();
+    for (tag, poc) in pocs.into_iter().enumerate() {
+        let is_ref = poc % 8 == 0;
+        let frame_num = pocs[..tag].iter().filter(|poc| *poc % 8 == 0).count();
+        let mut slice = BitWriter::default();
+        slice.ue(0); // first_mb_in_slice
+        slice.ue(7); // slice_type: I
+        slice.ue(0); // pic_parameter_set_id
+        slice.u(4, frame_num as u32);
+        if tag == 0 {
+            slice.ue(0); // idr_pic_id
+        }
+        slice.u(5, poc); // pic_order_cnt_lsb
+        if tag == 0 {
+            slice.u(2, 0); // no_output_of_prior_pics_flag, long_term_reference_flag
+        } else if is_ref {
+            slice.u(1, 0); // adaptive_ref_pic_marking_mode_flag
+        }
+        slice.ue(0); // slice_qp_delta: se(0)
+        pcm_macroblocks(&mut slice, 4, 16 + poc * 8);
+
+        let mut unit = Vec::new();
+        if tag == 0 {
+            unit = h264_parameter_sets(false, Some(5));
+        }
+        unit.extend(slice.nal(match (tag, is_ref) {
+            (0, _) => 0x65,
+            (_, true) => 0x61,
+            (_, false) => 0x01,
+        }));
+        decoder
+            .decode(&unit, tag as u32, &mut pictures)
+            .expect("decode");
+    }
+    decoder.finish(&mut pictures).expect("finish");
+
+    let got: Vec<_> = pictures
+        .iter()
+        .map(|p| (p.tag, p.image.planes[0][0] as u32))
+        .collect();
+    let want: Vec<_> = (0..).zip(pocs.map(|poc| 16 + poc * 8)).collect();
+    assert_eq!(got, want);
+}
+
 #[test]
 fn h264_pixels_match_ffmpeg() {
     assert_pixels_match_ffmpeg("h264_prog.264", "yuv420p");
     assert_pixels_match_ffmpeg("h264_interlaced.264", "yuv420p");
+    assert_pixels_match_ffmpeg("h264_422.264", "yuv422p");
+    assert_pixels_match_ffmpeg("h264_444.264", "yuv444p");
+    assert_pixels_match_ffmpeg("h264_422_10bit.264", "yuv422p10le");
+}
+
+#[test]
+fn h264_stages_have_the_chroma_format_of_the_picture() {
+    for picture in decode_all("h264_422.264", true) {
+        let image = &picture.image;
+        assert_eq!(image.subsampling, Subsampling::Cs422);
+        assert!(picture.analysis.stages_supported);
+        let stages = &picture.analysis.stages;
+        for stage in [&stages.predicted, &stages.unfiltered] {
+            let stage = stage.as_ref().unwrap();
+            assert_eq!(stage.subsampling, image.subsampling);
+            let sizes = |i: &PlanarImage| i.planes.iter().map(Vec::len).collect::<Vec<_>>();
+            assert_eq!(sizes(stage), sizes(image));
+            // Bars of saturated colors: every chroma plane has content.
+            for plane in &stage.planes {
+                assert!(plane.iter().max() > plane.iter().min());
+            }
+        }
+    }
+}
+
+/// The decoder does not capture the stages of these formats: none may come
+/// out, instead of empty ones.
+#[test]
+fn h264_formats_without_stages() {
+    for name in ["h264_444.264", "h264_422_10bit.264"] {
+        for picture in decode_all(name, true) {
+            assert!(!picture.analysis.stages_supported, "{name}");
+            assert!(picture.analysis.stages.predicted.is_none(), "{name}");
+            assert!(picture.analysis.stages.unfiltered.is_none(), "{name}");
+        }
+    }
 }
 
 #[test]
