@@ -314,5 +314,6 @@ fn h264_field_pairs_are_one_frame() {
         assert_eq!(read, summary, "frame {i}");
         assert_eq!(read.len(), if i == 0 { 4 } else { 2 });
     }
-    std::fs::remove_file(&path).unwrap();
+    // Windows refuses while the decoder thread has the file open.
+    std::fs::remove_file(&path).ok();
 }
