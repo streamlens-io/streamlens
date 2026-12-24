@@ -240,9 +240,9 @@ pub fn parse_slice_header<S: FieldSink>(
 
         if matches!(slice_type, SliceType::P | SliceType::B) {
             if r.flag("num_ref_idx_active_override_flag")? {
-                num_ref_idx_active[0] = r.ue("num_ref_idx_l0_active_minus1")? + 1;
+                num_ref_idx_active[0] = r.ue_max("num_ref_idx_l0_active_minus1", 14)? + 1;
                 if slice_type == SliceType::B {
-                    num_ref_idx_active[1] = r.ue("num_ref_idx_l1_active_minus1")? + 1;
+                    num_ref_idx_active[1] = r.ue_max("num_ref_idx_l1_active_minus1", 14)? + 1;
                 }
             }
             if slice_type == SliceType::P {
@@ -341,7 +341,7 @@ pub fn parse_slice_header<S: FieldSink>(
         if pps.tiles_enabled_flag || pps.entropy_coding_sync_enabled_flag {
             let num_entry = r.ue("num_entry_point_offsets")?;
             if num_entry > 0 {
-                let offset_len = r.ue("offset_len_minus1")? as u8 + 1;
+                let offset_len = r.ue_max("offset_len_minus1", 31)? as u8 + 1;
                 for _ in 0..num_entry {
                     r.u(offset_len, "entry_point_offset_minus1")?;
                 }

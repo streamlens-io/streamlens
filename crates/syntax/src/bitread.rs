@@ -223,6 +223,20 @@ impl<'a, S: FieldSink> BitReader<'a, S> {
         Ok(v)
     }
 
+    /// `ue(v)` with the maximum that the specification gives. Use it for
+    /// counts: a damaged one must not control the memory use.
+    pub fn ue_max(&mut self, name: &'static str, max: u32) -> Result<u32, Error> {
+        let value = self.ue(name)?;
+        if value > max {
+            return Err(Error::TooLarge {
+                field: name,
+                value,
+                max,
+            });
+        }
+        Ok(value)
+    }
+
     /// Signed Exp-Golomb: `se(v)`.
     pub fn se(&mut self, name: &str) -> Result<i32, Error> {
         let start = self.pos as u32;

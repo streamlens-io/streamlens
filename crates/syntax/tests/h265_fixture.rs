@@ -1,8 +1,9 @@
 //! End-to-end syntax test against the committed x265 fixture
 //! (320x240, Main profile 8-bit, bframes=2, keyint=25, 3 s @ 25 fps = 75 frames).
 
+use streamlens_syntax::bitread::BitReader;
 use streamlens_syntax::diag::{Diagnostics, Severity};
-use streamlens_syntax::h265::{H265Analyzer, NalType};
+use streamlens_syntax::h265::{pps::parse_pps, H265Analyzer, NalType};
 use streamlens_syntax::nal::iter_nals;
 use streamlens_syntax::{AuAnalyzer, AuSummary};
 use streamlens_types::FrameType;
@@ -183,4 +184,31 @@ fn nal_inventory_is_complete() {
             );
         }
     }
+}
+
+/// The reference lists have num_ref_idx_active entries, so a damaged count in
+/// the PPS took gigabytes of memory.
+#[test]
+fn damaged_reference_count_is_an_error() {
+    let ue = |v: u32| {
+        let bits = 32 - (v + 1).leading_zeros() as usize;
+        format!("{:0width$b}", v + 1, width = 2 * bits - 1)
+    };
+    let pps = |default_active_minus1: u32| {
+        // The ids, five flags with num_extra_slice_header_bits, the count.
+        let bits = format!("11{}{}1", "0".repeat(7), ue(default_active_minus1));
+        let bits = format!("{bits:0<width$}", width = bits.len() + 64);
+        bits.as_bytes()
+            .chunks_exact(8)
+            .map(|b| u8::from_str_radix(std::str::from_utf8(b).unwrap(), 2).unwrap())
+            .collect::<Vec<u8>>()
+    };
+    let error = |default_active_minus1| {
+        let data = pps(default_active_minus1);
+        let result = parse_pps(&mut BitReader::new(&data));
+        result.err().map(|e| e.to_string()).unwrap_or_default()
+    };
+    assert!(!error(14).contains("num_ref_idx_l0"), "{}", error(14));
+    assert!(error(15).contains("num_ref_idx_l0"), "{}", error(15));
+    assert!(error(4_000_000_000).contains("num_ref_idx_l0"));
 }

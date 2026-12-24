@@ -147,9 +147,9 @@ pub fn parse_slice_header<S: FieldSink>(
         if matches!(slice_type, SliceType::P | SliceType::Sp | SliceType::B)
             && r.flag("num_ref_idx_active_override_flag")?
         {
-            num_ref_idx_active[0] = r.ue("num_ref_idx_l0_active_minus1")? + 1;
+            num_ref_idx_active[0] = r.ue_max("num_ref_idx_l0_active_minus1", 31)? + 1;
             if slice_type == SliceType::B {
-                num_ref_idx_active[1] = r.ue("num_ref_idx_l1_active_minus1")? + 1;
+                num_ref_idx_active[1] = r.ue_max("num_ref_idx_l1_active_minus1", 31)? + 1;
             }
         }
         if slice_type != SliceType::B {

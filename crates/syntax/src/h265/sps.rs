@@ -246,7 +246,7 @@ pub fn parse_sps<S: FieldSink>(r: &mut BitReader<'_, S>) -> Result<Sps, Error> {
             r.flag("pcm_loop_filter_disabled_flag")?;
         }
 
-        let num_short_term_ref_pic_sets = r.ue("num_short_term_ref_pic_sets")?;
+        let num_short_term_ref_pic_sets = r.ue_max("num_short_term_ref_pic_sets", 64)?;
         let mut short_term_ref_pic_sets = Vec::with_capacity(num_short_term_ref_pic_sets as usize);
         for i in 0..num_short_term_ref_pic_sets {
             let rps = parse_st_ref_pic_set(r, i, &short_term_ref_pic_sets)?;
@@ -445,8 +445,8 @@ pub(crate) fn parse_st_ref_pic_set<S: FieldSink>(
             })
         } else {
             // Direct coding path (7.4.8).
-            let num_negative = r.ue("num_negative_pics")? as usize;
-            let num_positive = r.ue("num_positive_pics")? as usize;
+            let num_negative = r.ue_max("num_negative_pics", 16)? as usize;
+            let num_positive = r.ue_max("num_positive_pics", 16)? as usize;
 
             let mut delta_poc_s0 = Vec::with_capacity(num_negative);
             let mut used_s0 = Vec::with_capacity(num_negative);
@@ -641,7 +641,7 @@ pub(crate) fn parse_hrd<S: FieldSink>(
                 r.flag("low_delay_hrd_flag")?
             };
             let cpb_cnt = if !low_delay {
-                r.ue("cpb_cnt_minus1")? + 1
+                r.ue_max("cpb_cnt_minus1", 31)? + 1
             } else {
                 1u32
             };

@@ -202,7 +202,7 @@ pub fn parse_sps<S: FieldSink>(r: &mut BitReader<'_, S>) -> Result<Sps, Error> {
                     r.flag("delta_pic_order_always_zero_flag")?;
                 let offset_for_non_ref_pic = r.se("offset_for_non_ref_pic")?;
                 let offset_for_top_to_bottom_field = r.se("offset_for_top_to_bottom_field")?;
-                let n = r.ue("num_ref_frames_in_pic_order_cnt_cycle")?;
+                let n = r.ue_max("num_ref_frames_in_pic_order_cnt_cycle", 255)?;
                 let mut offsets = Vec::with_capacity(n as usize);
                 for _ in 0..n {
                     offsets.push(r.se("offset_for_ref_frame")?);
@@ -349,7 +349,7 @@ fn parse_vui<S: FieldSink>(r: &mut BitReader<'_, S>) -> Result<Vui, Error> {
 
 pub(crate) fn parse_hrd<S: FieldSink>(r: &mut BitReader<'_, S>) -> Result<HrdParams, Error> {
     r.group("hrd_parameters", |r| {
-        let cpb_cnt = r.ue("cpb_cnt_minus1")? + 1;
+        let cpb_cnt = r.ue_max("cpb_cnt_minus1", 31)? + 1;
         let bit_rate_scale = r.u(4, "bit_rate_scale")? as u8;
         let cpb_size_scale = r.u(4, "cpb_size_scale")? as u8;
         let mut cpbs = Vec::with_capacity(cpb_cnt as usize);

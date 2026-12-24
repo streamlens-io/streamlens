@@ -36,8 +36,8 @@ pub fn parse_pps<S: FieldSink>(r: &mut BitReader<'_, S>) -> Result<Pps, Error> {
             parse_fmo(r, num_slice_groups)?;
         }
 
-        let l0 = r.ue("num_ref_idx_l0_default_active_minus1")? + 1;
-        let l1 = r.ue("num_ref_idx_l1_default_active_minus1")? + 1;
+        let l0 = r.ue_max("num_ref_idx_l0_default_active_minus1", 31)? + 1;
+        let l1 = r.ue_max("num_ref_idx_l1_default_active_minus1", 31)? + 1;
         let weighted_pred_flag = r.flag("weighted_pred_flag")?;
         let weighted_bipred_idc = r.u(2, "weighted_bipred_idc")? as u8;
         let pic_init_qp = r.se("pic_init_qp_minus26")? + 26;
