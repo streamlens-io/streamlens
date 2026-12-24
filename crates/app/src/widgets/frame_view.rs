@@ -433,7 +433,7 @@ mod pipeline {
     use std::collections::HashMap;
 
     use super::*;
-    use streamlens_types::PlanarImage;
+    use streamlens_types::{PlanarImage, Subsampling};
 
     /// iced stores one pipeline object per primitive type, shared by every
     /// frame-view widget on screen. Pipelines/samplers/atlas are genuinely
@@ -470,7 +470,7 @@ mod pipeline {
 
     struct Textures {
         planes: [wgpu::Texture; 3],
-        dims: (u32, u32, u8),
+        dims: (u32, u32, u8, Subsampling),
     }
 
     impl FramePipeline {
@@ -717,10 +717,8 @@ mod pipeline {
             if self.uploaded_generation == generation {
                 return;
             }
-            let needs_alloc = self
-                .textures
-                .as_ref()
-                .is_none_or(|t| t.dims != (img.width, img.height, img.bit_depth));
+            let dims = (img.width, img.height, img.bit_depth, img.subsampling);
+            let needs_alloc = self.textures.as_ref().is_none_or(|t| t.dims != dims);
             if needs_alloc {
                 // R16Unorm needs TEXTURE_FORMAT_16BIT_NORM, which iced does
                 // not request; RG8Unorm takes the same little-endian u16
@@ -751,7 +749,7 @@ mod pipeline {
                 let (cw, ch) = img.plane_dims(1);
                 let textures = Textures {
                     planes: [make(img.width, img.height), make(cw, ch), make(cw, ch)],
-                    dims: (img.width, img.height, img.bit_depth),
+                    dims,
                 };
                 let views: Vec<wgpu::TextureView> = textures
                     .planes
