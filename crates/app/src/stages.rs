@@ -54,7 +54,7 @@ pub fn temperature(a: &PlanarImage, b: &PlanarImage) -> Option<PlanarImage> {
     let n = ya.len().min(yb.len());
 
     let mut y = Vec::with_capacity(n);
-    let (cw, ch) = a.plane_dims(1);
+    let (cw, ch) = (a.width.div_ceil(2), a.height.div_ceil(2));
     let mut u = vec![128u8; (cw * ch) as usize];
     let mut v = vec![128u8; (cw * ch) as usize];
     for i in 0..n {
@@ -117,5 +117,46 @@ fn plane8(img: &PlanarImage, plane: usize) -> std::borrow::Cow<'_, [u8]> {
             .into()
     } else {
         data.as_slice().into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The heat colors are a 4:2:0 image for every source format.
+    #[test]
+    fn heat_diff_has_4_2_0_planes_for_every_chroma_format() {
+        for (subsampling, planes) in [
+            (Subsampling::Cs400, 1),
+            (Subsampling::Cs420, 3),
+            (Subsampling::Cs422, 3),
+            (Subsampling::Cs444, 3),
+        ] {
+            let mut img = PlanarImage {
+                width: 6,
+                height: 4,
+                bit_depth: 8,
+                subsampling,
+                planes: Vec::new(),
+            };
+            for plane in 0..planes {
+                let (w, h) = img.plane_dims(plane);
+                img.planes.push(vec![0; (w * h) as usize]);
+            }
+            let mut other = img.clone();
+            // The bottom right corner is different.
+            other.planes[0][3 * 6 + 5] = 255;
+
+            let heat = temperature(&img, &other).unwrap();
+            assert_eq!(heat.subsampling, Subsampling::Cs420);
+            for plane in 1..3 {
+                let (w, h) = heat.plane_dims(plane);
+                let samples = &heat.planes[plane];
+                assert_eq!(samples.len(), (w * h) as usize, "{subsampling:?}");
+                let (corner, rest) = samples.split_last().unwrap();
+                assert!(rest.iter().all(|s| s != corner), "{subsampling:?}");
+            }
+        }
     }
 }

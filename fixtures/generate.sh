@@ -24,8 +24,14 @@ $FF -f lavfi -i "$SRC" -frames:v 5 -c:v libx264 -crf 12 -bf 2 -flags +ilme+ildct
 $FF -f lavfi -i "testsrc2=size=318x238:rate=25" -frames:v 5 -c:v libx264 \
     -bf 2 -x264-params "no-deblock=1" -pix_fmt yuv420p h264_cropped.264
 
-# H.264 4:2:2: twice the chroma rows of 4:2:0 (decoder smoke test)
+# H.264 4:2:2 (twice the chroma rows of 4:2:0), 4:4:4, and 10-bit 4:2:2 with
+# a crop on all sides and one QP per picture
 $FF -f lavfi -i "$SRC" -frames:v 5 -c:v libx264 -pix_fmt yuv422p h264_422.264
+$FF -f lavfi -i "$SRC" -frames:v 5 -c:v libx264 -pix_fmt yuv444p h264_444.264
+$FF -f lavfi -i "$SRC" -frames:v 5 -c:v libx264 -pix_fmt yuv422p10le \
+    -qp 36 -x264-params "aq-mode=0" \
+    -bsf:v h264_metadata=crop_left=6:crop_right=10:crop_top=20:crop_bottom=4 \
+    h264_422_10bit.264
 
 # H.264 in MPEG-TS
 $FF -f lavfi -i "$SRC" -c:v libx264 -profile:v main -bf 2 -g 25 \

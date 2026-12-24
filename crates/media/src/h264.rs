@@ -141,13 +141,8 @@ unsafe fn extract_picture(
     avframe: *const AVFrame,
     arena_hint: &mut (usize, usize, usize),
 ) -> Result<Picture, Error> {
-    let format = (*avframe).format;
-    if format != AVPixelFormat_AV_PIX_FMT_YUV420P && format != AVPixelFormat_AV_PIX_FMT_YUVJ420P {
-        return Err(Error::UnsupportedFormat(format!(
-            "H.264 pixel format {format} (only 8-bit 4:2:0 is supported)"
-        )));
-    }
     let f = &*avframe;
+    let (bit_depth, subsampling) = sample_format(f.format)?;
     let window = CropWindow {
         x: f.crop_left as u32,
         y: f.crop_top as u32,
@@ -159,31 +154,63 @@ unsafe fn extract_picture(
     let mut image = PlanarImage {
         width: window.width,
         height: window.height,
-        bit_depth: 8,
-        subsampling: Subsampling::Cs420,
+        bit_depth,
+        subsampling,
         planes: Vec::with_capacity(3),
     };
+    let sample = image.bytes_per_sample() as usize;
     for i in 0..3usize {
         let (pw, ph) = image.plane_dims(i);
-        let (pw, ph) = (pw as usize, ph as usize);
-        let stride = (*avframe).linesize[i] as usize;
-        let shift = (i > 0) as u32;
-        let origin = (window.y >> shift) as usize * stride + (window.x >> shift) as usize;
-        let src = (*avframe).data[i].add(origin);
-        let mut plane = Vec::with_capacity(pw * ph);
-        for row in 0..ph {
-            plane.extend_from_slice(std::slice::from_raw_parts(src.add(row * stride), pw));
+        let row_bytes = pw as usize * sample;
+        let stride = f.linesize[i] as usize;
+        let (x, y) = plane_origin(window, subsampling, i);
+        let src = f.data[i].add(y * stride + x * sample);
+        let mut plane = Vec::with_capacity(row_bytes * ph as usize);
+        for row in 0..ph as usize {
+            plane.extend_from_slice(std::slice::from_raw_parts(src.add(row * stride), row_bytes));
         }
         image.planes.push(plane);
     }
 
-    let analysis = build_analysis_from_avframe(avframe, window, tag as i32, arena_hint);
+    let analysis = build_analysis_from_avframe(
+        avframe,
+        window,
+        (bit_depth, subsampling),
+        tag as i32,
+        arena_hint,
+    );
     *arena_hint = (analysis.cus.len(), analysis.pus.len(), analysis.tus.len());
     Ok(Picture {
         tag,
         image,
         analysis,
     })
+}
+
+/// Bit depth and chroma format of a planar YUV (or GBR) pixel format.
+fn sample_format(format: i32) -> Result<(u8, Subsampling), Error> {
+    // SAFETY: returns null or a pointer to a static table entry.
+    let desc = unsafe { av_pix_fmt_desc_get(format).as_ref() };
+    desc.and_then(|d| {
+        let subsampling = match (d.nb_components, d.log2_chroma_w, d.log2_chroma_h) {
+            (3, 1, 1) => Subsampling::Cs420,
+            (3, 1, 0) => Subsampling::Cs422,
+            (3, 0, 0) => Subsampling::Cs444,
+            _ => return None,
+        };
+        Some((d.comp[0].depth as u8, subsampling))
+    })
+    .ok_or_else(|| Error::UnsupportedFormat(format!("H.264 pixel format {format}")))
+}
+
+/// Sample position of the cropping window in a plane.
+fn plane_origin(window: CropWindow, subsampling: Subsampling, plane: usize) -> (usize, usize) {
+    let (sx, sy) = match (plane, subsampling) {
+        (0, _) | (_, Subsampling::Cs444) => (0, 0),
+        (_, Subsampling::Cs422) => (1, 0),
+        _ => (1, 1),
+    };
+    ((window.x >> sx) as usize, (window.y >> sy) as usize)
 }
 
 /// Open a libavcodec H.264 decoder context with the streamlens analysis export enabled.
@@ -220,6 +247,20 @@ fn open_h264_decoder(stages: bool) -> Result<AvState, String> {
         if ret < 0 {
             avcodec_free_context(&mut ctx);
             return Err(format!("av_opt_set_int export_sl_analysis failed: {}", ret));
+        }
+
+        // Pictures carry their tag, so the output order does not matter. In
+        // output order the decoder guesses the reorder depth when the SPS
+        // has none, and drops pictures until the guess is right.
+        let ret = av_opt_set_int(
+            ctx as *mut _,
+            c"sl_decode_order".as_ptr(),
+            1,
+            AV_OPT_SEARCH_CHILDREN as i32,
+        );
+        if ret < 0 {
+            avcodec_free_context(&mut ctx);
+            return Err(format!("av_opt_set_int sl_decode_order failed: {}", ret));
         }
 
         // Stage-plane capture costs two frame copies per picture; only
@@ -268,6 +309,7 @@ fn open_h264_decoder(stages: bool) -> Result<AvState, String> {
 unsafe fn build_analysis_from_avframe(
     avframe: *const AVFrame,
     window: CropWindow,
+    (bit_depth, subsampling): (u8, Subsampling),
     poc: i32,
     arena_hint: &(usize, usize, usize),
 ) -> FrameAnalysis {
@@ -311,6 +353,7 @@ unsafe fn build_analysis_from_avframe(
                             rec,
                             mb_rect(mb_col, mb_row),
                             window,
+                            (bit_depth, subsampling),
                             &mut cus,
                             &mut pus,
                             &mut tus,
@@ -335,7 +378,12 @@ unsafe fn build_analysis_from_avframe(
         }
     }
 
-    let stages = parse_stages_from_avframe(avframe, window);
+    let stages_supported = bit_depth == 8 && subsampling != Subsampling::Cs444;
+    let stages = if stages_supported {
+        parse_stages_from_avframe(avframe, window, subsampling)
+    } else {
+        StagePlanes::default()
+    };
 
     FrameAnalysis {
         codec: Codec::H264,
@@ -350,6 +398,7 @@ unsafe fn build_analysis_from_avframe(
         cus,
         pus,
         tus,
+        stages_supported,
         stages,
     }
 }
@@ -368,9 +417,11 @@ fn mb_rect(col: u32, row: u32) -> Rect {
 /// residual = unfiltered − predicted per sample as i16. The side data covers
 /// whole macroblocks; the planes are cropped like the decoded picture so that
 /// the two can be compared.
-unsafe fn parse_stages_from_avframe(avframe: *const AVFrame, window: CropWindow) -> StagePlanes {
-    use streamlens_types::analysis::Subsampling;
-
+unsafe fn parse_stages_from_avframe(
+    avframe: *const AVFrame,
+    window: CropWindow,
+    subsampling: Subsampling,
+) -> StagePlanes {
     let sd = av_frame_get_side_data(avframe, AVFrameSideDataType_AV_FRAME_DATA_SL_H264_STAGES);
     if sd.is_null() {
         return StagePlanes::default();
@@ -388,88 +439,60 @@ unsafe fn parse_stages_from_avframe(avframe: *const AVFrame, window: CropWindow)
     if window.x + w > hdr.width || window.y + h > hdr.height {
         return StagePlanes::default();
     }
-    let ls = hdr.luma_stride as usize;
-    let cs = hdr.chroma_stride as usize;
-    let ch = hdr.chroma_height as usize;
 
     // Validate that all planes fit within the blob.
-    let luma_bytes = ls * hdr.height as usize;
-    let chroma_bytes = cs * ch;
+    let luma_bytes = hdr.luma_stride as usize * hdr.height as usize;
+    let chroma_bytes = hdr.chroma_stride as usize * hdr.chroma_height as usize;
     let required = hdr_size + 2 * (luma_bytes + 2 * chroma_bytes);
     if blob_size < required {
         return StagePlanes::default();
     }
 
-    // Copy planes, stripping strides to produce tightly-packed rows.
-    let luma_w = w as usize;
-    let chroma_w = w.div_ceil(2) as usize;
-    let chroma_h = h.div_ceil(2) as usize;
-
-    let luma_at = window.y as usize * ls + window.x as usize;
-    let chroma_at = (window.y / 2) as usize * cs + (window.x / 2) as usize;
-
-    let copy_plane = |off: usize, src_stride: usize, rows: usize, cols: usize| -> Vec<u8> {
-        let src = std::slice::from_raw_parts(blob.add(off), src_stride * (rows - 1) + cols);
-        let mut out = Vec::with_capacity(cols * rows);
-        for r in 0..rows {
-            out.extend_from_slice(&src[r * src_stride..r * src_stride + cols]);
+    // Copies three planes, stripping strides to produce tightly-packed rows.
+    let copy_image = |offsets: [u32; 3]| -> PlanarImage {
+        let mut image = PlanarImage {
+            width: w,
+            height: h,
+            bit_depth: 8,
+            subsampling,
+            planes: Vec::with_capacity(3),
+        };
+        for (i, offset) in offsets.into_iter().enumerate() {
+            let stride = if i == 0 {
+                hdr.luma_stride
+            } else {
+                hdr.chroma_stride
+            } as usize;
+            let (cols, rows) = image.plane_dims(i);
+            let (cols, rows) = (cols as usize, rows as usize);
+            let (x, y) = plane_origin(window, subsampling, i);
+            let src = std::slice::from_raw_parts(
+                blob.add(offset as usize + y * stride + x),
+                stride * (rows - 1) + cols,
+            );
+            let mut plane = Vec::with_capacity(cols * rows);
+            for r in 0..rows {
+                plane.extend_from_slice(&src[r * stride..r * stride + cols]);
+            }
+            image.planes.push(plane);
         }
-        out
+        image
     };
-
-    let pred_y = copy_plane(hdr.off_pred_y as usize + luma_at, ls, h as usize, luma_w);
-    let pred_cb = copy_plane(hdr.off_pred_cb as usize + chroma_at, cs, chroma_h, chroma_w);
-    let pred_cr = copy_plane(hdr.off_pred_cr as usize + chroma_at, cs, chroma_h, chroma_w);
-    let unfilt_y = copy_plane(hdr.off_unfilt_y as usize + luma_at, ls, h as usize, luma_w);
-    let unfilt_cb = copy_plane(
-        hdr.off_unfilt_cb as usize + chroma_at,
-        cs,
-        chroma_h,
-        chroma_w,
-    );
-    let unfilt_cr = copy_plane(
-        hdr.off_unfilt_cr as usize + chroma_at,
-        cs,
-        chroma_h,
-        chroma_w,
-    );
-
-    let predicted = PlanarImage {
-        width: w,
-        height: h,
-        bit_depth: 8,
-        subsampling: Subsampling::Cs420,
-        planes: vec![pred_y.clone(), pred_cb.clone(), pred_cr.clone()],
-    };
-
-    let unfiltered = PlanarImage {
-        width: w,
-        height: h,
-        bit_depth: 8,
-        subsampling: Subsampling::Cs420,
-        planes: vec![unfilt_y.clone(), unfilt_cb.clone(), unfilt_cr.clone()],
-    };
+    let predicted = copy_image([hdr.off_pred_y, hdr.off_pred_cb, hdr.off_pred_cr]);
+    let unfiltered = copy_image([hdr.off_unfilt_y, hdr.off_unfilt_cb, hdr.off_unfilt_cr]);
 
     // Residual = unfiltered − predicted, per sample, as i16.
-    let residual_planes: Vec<Vec<i16>> = [
-        (&unfilt_y, &pred_y),
-        (&unfilt_cb, &pred_cb),
-        (&unfilt_cr, &pred_cr),
-    ]
-    .iter()
-    .map(|(u, p)| {
-        u.iter()
-            .zip(p.iter())
-            .map(|(&a, &b)| a as i16 - b as i16)
-            .collect()
-    })
-    .collect();
-
     let residual = SignedImage {
         width: w,
         height: h,
-        subsampling: Subsampling::Cs420,
-        planes: residual_planes,
+        subsampling,
+        planes: std::iter::zip(&unfiltered.planes, &predicted.planes)
+            .map(|(u, p)| {
+                std::iter::zip(u, p)
+                    .map(|(&a, &b)| a as i16 - b as i16)
+                    .collect()
+            })
+            .collect(),
     };
 
     StagePlanes {
@@ -485,6 +508,7 @@ fn build_superblock(
     rec: &SLH264MBRecord,
     mb_rect: Rect,
     window: CropWindow,
+    (bit_depth, subsampling): (u8, Subsampling),
     cus: &mut Vec<CodingUnit>,
     pus: &mut Vec<PredictionUnit>,
     tus: &mut Vec<TransformUnit>,
@@ -506,6 +530,7 @@ fn build_superblock(
         window,
         rec.transform_8x8 != 0,
         rec.cbp,
+        subsampling != Subsampling::Cs444,
         intra16x16,
         tus,
     );
@@ -514,7 +539,8 @@ fn build_superblock(
     cus.push(CodingUnit {
         rect,
         depth: 0, // AVC macroblocks are always depth 0
-        qp: rec.qp,
+        // libavcodec counts from 0 (QP'Y); QPY starts at -QpBdOffsetY (7.4.5).
+        qp: rec.qp - 6 * (bit_depth as i8 - 8),
         pred,
         pus: ArenaRange {
             start: pu_start,
@@ -735,6 +761,7 @@ fn push_mb_tus(
     window: CropWindow,
     transform_8x8: bool,
     cbp: u8,
+    has_chroma_cbp: bool,
     intra16x16: bool,
     out: &mut Vec<TransformUnit>,
 ) {
@@ -768,9 +795,10 @@ fn push_mb_tus(
             // Intra16x16 always codes the luma DC coefficient of every
             // 4x4 block; the CBP quadrant bits only cover AC.
             cbf_luma: luma & (1 << quad) != 0 || intra16x16,
-            // Chroma CBP is per-MB (both components jointly).
-            cbf_cb: Some(chroma > 0),
-            cbf_cr: Some(chroma > 0),
+            // Chroma CBP is per-MB (both components jointly); 4:4:4 video
+            // has none, its chroma is coded like luma.
+            cbf_cb: has_chroma_cbp.then_some(chroma > 0),
+            cbf_cr: has_chroma_cbp.then_some(chroma > 0),
         });
     }
 }
