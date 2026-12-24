@@ -2,7 +2,7 @@
 //! stage planes, and bit-exact pixels against the ffmpeg CLI.
 
 use streamlens_media::{open_decoder, Demuxer, Picture};
-use streamlens_types::analysis::{FrameAnalysis, Rect, Subsampling};
+use streamlens_types::analysis::{FrameAnalysis, PlanarImage, Rect, Subsampling};
 
 fn fixture(name: &str) -> std::path::PathBuf {
     std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures")).join(name)
@@ -41,7 +41,8 @@ fn decode_all_counting(name: &str, stages: bool) -> (Vec<Picture>, u32) {
 /// display order.
 fn ffmpeg_frames(name: &str, pix_fmt: &str, frame_bytes: usize) -> Vec<Vec<u8>> {
     let out = std::process::Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
+        // Without the flag, FFmpeg can round the left crop down (x86).
+        .args(["-v", "error", "-flags", "unaligned", "-i"])
         .arg(fixture(name))
         .args(["-f", "rawvideo", "-pix_fmt", pix_fmt, "-"])
         .output()
@@ -810,6 +811,42 @@ fn h264_without_reorder_depth_keeps_every_picture() {
 fn h264_pixels_match_ffmpeg() {
     assert_pixels_match_ffmpeg("h264_prog.264", "yuv420p");
     assert_pixels_match_ffmpeg("h264_interlaced.264", "yuv420p");
+    assert_pixels_match_ffmpeg("h264_422.264", "yuv422p");
+    assert_pixels_match_ffmpeg("h264_444.264", "yuv444p");
+    assert_pixels_match_ffmpeg("h264_422_10bit.264", "yuv422p10le");
+}
+
+#[test]
+fn h264_stages_have_the_chroma_format_of_the_picture() {
+    for picture in decode_all("h264_422.264", true) {
+        let image = &picture.image;
+        assert_eq!(image.subsampling, Subsampling::Cs422);
+        assert!(picture.analysis.stages_supported);
+        let stages = &picture.analysis.stages;
+        for stage in [&stages.predicted, &stages.unfiltered] {
+            let stage = stage.as_ref().unwrap();
+            assert_eq!(stage.subsampling, image.subsampling);
+            let sizes = |i: &PlanarImage| i.planes.iter().map(Vec::len).collect::<Vec<_>>();
+            assert_eq!(sizes(stage), sizes(image));
+            // Bars of saturated colors: every chroma plane has content.
+            for plane in &stage.planes {
+                assert!(plane.iter().max() > plane.iter().min());
+            }
+        }
+    }
+}
+
+/// The decoder does not capture the stages of these formats: none may come
+/// out, instead of empty ones.
+#[test]
+fn h264_formats_without_stages() {
+    for name in ["h264_444.264", "h264_422_10bit.264"] {
+        for picture in decode_all(name, true) {
+            assert!(!picture.analysis.stages_supported, "{name}");
+            assert!(picture.analysis.stages.predicted.is_none(), "{name}");
+            assert!(picture.analysis.stages.unfiltered.is_none(), "{name}");
+        }
+    }
 }
 
 #[test]
