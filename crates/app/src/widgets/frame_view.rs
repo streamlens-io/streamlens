@@ -73,10 +73,23 @@ pub struct FrameView<'a> {
     pub glyphs: &'a Arc<Vec<Glyph>>,
 }
 
-/// Widget-internal state: only the transient drag anchor.
+/// How far (px) the cursor may move between press and release of a click;
+/// beyond that the press becomes a pan.
+const CLICK_SLOP: f32 = 4.0;
+
+/// A held mouse button.
+#[derive(Debug, Clone, Copy)]
+struct Drag {
+    /// Cursor position the picture was last moved to.
+    last: (f32, f32),
+    /// The left button is down and has not moved past [`CLICK_SLOP`] yet.
+    click: bool,
+}
+
+/// Widget-internal state: only the transient drag.
 #[derive(Debug, Default)]
 pub struct ViewState {
-    drag: Option<(f32, f32)>,
+    drag: Option<Drag>,
     /// Last effective zoom reported to the app.
     reported_zoom: f32,
 }
@@ -191,18 +204,34 @@ where
                     .into(),
                 ))
             }
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle)) => {
+            Event::Mouse(mouse::Event::ButtonPressed(
+                button @ (mouse::Button::Left | mouse::Button::Middle),
+            )) => {
                 let pos = cursor.position_in(bounds)?;
-                state.drag = Some((pos.x, pos.y));
+                state.drag = Some(Drag {
+                    last: (pos.x, pos.y),
+                    click: *button == mouse::Button::Left,
+                });
                 Some(shader::Action::capture())
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Middle)) => {
-                state.drag = None;
+            Event::Mouse(mouse::Event::ButtonReleased(
+                mouse::Button::Left | mouse::Button::Middle,
+            )) => {
+                let drag = state.drag.take().filter(|d| d.click)?;
+                let (px, py) = widget_to_image(zoom, center, bounds, drag.last);
+                if px >= 0.0 && py >= 0.0 && px < image.0 && py < image.1 {
+                    return Some(shader::Action::publish(
+                        Interaction::Select(px as u16, py as u16).into(),
+                    ));
+                }
                 None
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let pos = cursor.position_in(bounds)?;
-                if let Some((lx, ly)) = state.drag {
+                let pan = state.drag.filter(|d| {
+                    !d.click || (pos.x - d.last.0).hypot(pos.y - d.last.1) > CLICK_SLOP
+                });
+                if let Some(Drag { last: (lx, ly), .. }) = pan {
                     let new_center = clamp_center(
                         (
                             center.0 - (pos.x - lx) / zoom,
@@ -212,7 +241,15 @@ where
                         image,
                         view,
                     );
-                    state.drag = Some((pos.x, pos.y));
+                    state.drag = Some(Drag {
+                        last: (pos.x, pos.y),
+                        click: false,
+                    });
+                    // A picture that is fully visible does not move, and
+                    // must not leave Fit mode.
+                    if (new_center.0 - center.0).hypot(new_center.1 - center.1) < 0.01 {
+                        return None;
+                    }
                     return Some(shader::Action::publish(
                         Interaction::SetView {
                             zoom,
@@ -225,16 +262,6 @@ where
                 if px >= 0.0 && py >= 0.0 && px < image.0 && py < image.1 {
                     return Some(shader::Action::publish(
                         Interaction::Hover(px as u16, py as u16).into(),
-                    ));
-                }
-                None
-            }
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let pos = cursor.position_in(bounds)?;
-                let (px, py) = widget_to_image(zoom, center, bounds, (pos.x, pos.y));
-                if px >= 0.0 && py >= 0.0 && px < image.0 && py < image.1 {
-                    return Some(shader::Action::publish(
-                        Interaction::Select(px as u16, py as u16).into(),
                     ));
                 }
                 None
@@ -281,7 +308,7 @@ where
         if !self.interactive {
             return mouse::Interaction::default();
         }
-        if state.drag.is_some() {
+        if state.drag.is_some_and(|d| !d.click) {
             return mouse::Interaction::Grabbing;
         }
         // Crosshair only over the picture itself; letterboxing around it
@@ -406,7 +433,7 @@ mod pipeline {
     use std::collections::HashMap;
 
     use super::*;
-    use streamlens_types::PlanarImage;
+    use streamlens_types::{PlanarImage, Subsampling};
 
     /// iced stores one pipeline object per primitive type, shared by every
     /// frame-view widget on screen. Pipelines/samplers/atlas are genuinely
@@ -443,7 +470,7 @@ mod pipeline {
 
     struct Textures {
         planes: [wgpu::Texture; 3],
-        dims: (u32, u32, u8),
+        dims: (u32, u32, u8, Subsampling),
     }
 
     impl FramePipeline {
@@ -690,10 +717,8 @@ mod pipeline {
             if self.uploaded_generation == generation {
                 return;
             }
-            let needs_alloc = self
-                .textures
-                .as_ref()
-                .is_none_or(|t| t.dims != (img.width, img.height, img.bit_depth));
+            let dims = (img.width, img.height, img.bit_depth, img.subsampling);
+            let needs_alloc = self.textures.as_ref().is_none_or(|t| t.dims != dims);
             if needs_alloc {
                 // R16Unorm needs TEXTURE_FORMAT_16BIT_NORM, which iced does
                 // not request; RG8Unorm takes the same little-endian u16
@@ -724,7 +749,7 @@ mod pipeline {
                 let (cw, ch) = img.plane_dims(1);
                 let textures = Textures {
                     planes: [make(img.width, img.height), make(cw, ch), make(cw, ch)],
-                    dims: (img.width, img.height, img.bit_depth),
+                    dims,
                 };
                 let views: Vec<wgpu::TextureView> = textures
                     .planes
@@ -1055,5 +1080,142 @@ mod pipeline {
             },
         );
         tex
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::widget::shader::Program;
+    use iced::{Point, Size};
+    use streamlens_types::{Codec, FrameAnalysis, PlanarImage, StagePlanes, Subsampling};
+
+    /// Sends mouse events to a 320x240 picture in a 320x240 view and
+    /// applies the published views, like the app does.
+    struct Mouse {
+        frame: Arc<DecodedFrame>,
+        zoom: Zoom,
+        center: (f32, f32),
+        state: ViewState,
+    }
+
+    impl Mouse {
+        fn new(zoom: Zoom) -> Self {
+            let (width, height) = (320, 240);
+            let frame = DecodedFrame {
+                decode_index: 0,
+                image: PlanarImage {
+                    width,
+                    height,
+                    bit_depth: 8,
+                    subsampling: Subsampling::Cs420,
+                    planes: Vec::new(),
+                },
+                analysis: Arc::new(FrameAnalysis {
+                    codec: Codec::H264,
+                    width,
+                    height,
+                    crop_x: 0,
+                    crop_y: 0,
+                    superblock_size: 16,
+                    cu_bits_estimated: false,
+                    poc: 0,
+                    superblocks: Vec::new(),
+                    cus: Vec::new(),
+                    pus: Vec::new(),
+                    tus: Vec::new(),
+                    stages: StagePlanes::default(),
+                }),
+            };
+            let mut mouse = Self {
+                frame: Arc::new(frame),
+                zoom,
+                center: (160.0, 120.0),
+                state: ViewState::default(),
+            };
+            // The first event publishes the effective zoom.
+            mouse.send(mouse::Event::CursorEntered, (0.0, 0.0));
+            mouse
+        }
+
+        fn send(&mut self, event: mouse::Event, at: (f32, f32)) -> Option<Interaction> {
+            let view = FrameView {
+                frame: Some(&self.frame),
+                override_image: None,
+                interactive: true,
+                instance: 0,
+                frame_generation: 0,
+                zoom: self.zoom,
+                center: self.center,
+                channel: ChannelMode::Color,
+                matrix: ColorMatrix::Bt709,
+                segments: &Arc::default(),
+                glyphs: &Arc::default(),
+            };
+            let published = Program::<Interaction>::update(
+                &view,
+                &mut self.state,
+                &Event::Mouse(event),
+                Rectangle::new(Point::ORIGIN, Size::new(320.0, 240.0)),
+                mouse::Cursor::Available(Point::new(at.0, at.1)),
+            )
+            .and_then(|action| action.into_inner().0);
+            if let Some(Interaction::SetView { zoom, center }) = published {
+                self.zoom = Zoom::Manual(zoom);
+                self.center = center;
+            }
+            published
+        }
+
+        fn press(&mut self, at: (f32, f32)) {
+            let sent = self.send(mouse::Event::ButtonPressed(mouse::Button::Left), at);
+            assert!(sent.is_none(), "{sent:?}");
+        }
+
+        fn move_to(&mut self, at: (f32, f32)) -> Option<Interaction> {
+            let position = Point::new(at.0, at.1);
+            self.send(mouse::Event::CursorMoved { position }, at)
+        }
+
+        fn release(&mut self, at: (f32, f32)) -> Option<Interaction> {
+            self.send(mouse::Event::ButtonReleased(mouse::Button::Left), at)
+        }
+    }
+
+    #[test]
+    fn a_left_drag_pans_and_does_not_select() {
+        let mut mouse = Mouse::new(Zoom::Manual(2.0));
+        mouse.press((100.0, 100.0));
+        mouse.move_to((120.0, 90.0));
+        assert_eq!(mouse.center, (150.0, 125.0));
+        mouse.move_to((130.0, 90.0));
+        assert_eq!(mouse.center, (145.0, 125.0));
+        assert!(mouse.release((130.0, 90.0)).is_none());
+        // Released: moving the mouse inspects again.
+        let moved = mouse.move_to((140.0, 90.0));
+        assert!(matches!(moved, Some(Interaction::Hover(..))), "{moved:?}");
+        assert_eq!(mouse.center, (145.0, 125.0));
+    }
+
+    #[test]
+    fn a_click_selects_even_when_the_hand_shakes() {
+        let mut mouse = Mouse::new(Zoom::Manual(2.0));
+        mouse.press((100.0, 100.0));
+        mouse.move_to((102.0, 101.0));
+        let released = mouse.release((102.0, 101.0));
+        // The pressed point: 60 px left of and 20 px above the center.
+        assert!(
+            matches!(released, Some(Interaction::Select(130, 110))),
+            "{released:?}"
+        );
+        assert_eq!(mouse.center, (160.0, 120.0));
+    }
+
+    #[test]
+    fn a_drag_keeps_fit_mode() {
+        let mut mouse = Mouse::new(Zoom::Fit);
+        mouse.press((100.0, 100.0));
+        assert!(mouse.move_to((150.0, 150.0)).is_none());
+        assert_eq!(mouse.zoom, Zoom::Fit);
     }
 }

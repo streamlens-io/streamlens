@@ -104,6 +104,7 @@ const SLICE_COLOR: [f32; 4] = [1.0, 0.2, 0.9, 1.0];
 // MV convention: forward (L0) green, backward (L1) red.
 const MV_L0_COLOR: [f32; 4] = [0.2, 0.95, 0.3, 1.0];
 const MV_L1_COLOR: [f32; 4] = [0.95, 0.25, 0.2, 1.0];
+const LOCK_COLOR: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 const VALUE_COLOR: [f32; 4] = [1.0, 0.95, 0.2, 1.0];
 
 pub fn build_segments(
@@ -199,6 +200,13 @@ pub fn build_segments(
             prev_slice = Some(sb.slice_index);
         }
     }
+}
+
+/// Marks the locked block. The dark line around the light one keeps it
+/// visible on any picture.
+pub fn push_lock_outline(rect: Rect, out: &mut Vec<Segment>) {
+    Segment::outline(rect, 4.0, [0.0, 0.0, 0.0, 0.9], out);
+    Segment::outline(rect, 2.0, LOCK_COLOR, out);
 }
 
 fn push_arrow(cx: f32, cy: f32, mv: MotionVector, w: f32, color: [f32; 4], out: &mut Vec<Segment>) {
