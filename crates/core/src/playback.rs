@@ -23,6 +23,9 @@ const MAX_INTERVAL: Duration = Duration::from_secs(10);
 /// Result of one [`Playback::step`].
 pub enum Step {
     Frame(Arc<DecodedFrame>),
+    /// The decoder produces no picture for the frame with this decode index
+    /// (damaged data); playback goes on after it.
+    Missing(u32),
     /// The next frame is not due yet: call again.
     Waiting,
     /// The stream end was reached.
@@ -159,18 +162,22 @@ impl Playback {
             }
         }
 
-        let frame = session.frame(decode_index)?;
+        let step = match session.frame(decode_index) {
+            Ok(frame) => Step::Frame(frame),
+            Err(Error::NoPicture(_)) => Step::Missing(decode_index),
+            Err(e) => return Err(e),
+        };
 
         self.last = Some((due, pts));
         self.next_display += 1;
         self.warmed = self.warmed.max(self.next_display);
-        Ok(Step::Frame(frame))
+        Ok(step)
     }
 
     /// Next display position that actually needs a decode, skipping over
     /// already-cached frames (decoder bursts cache frames out of order —
     /// without skipping, one cached frame would stall warm-ahead forever)
-    /// and undecodable leading pictures (nothing can ever produce them).
+    /// and pictures that nothing can ever produce.
     fn next_warm_target(&mut self, session: &Session) -> Option<u32> {
         // Warm only as far as the decoder's emissions still land inside
         // the cache window (they run up to REORDER_AHEAD past the target);
@@ -181,7 +188,10 @@ impl Playback {
         let limit = (self.next_display + ahead).min(index.frames.len() as u32);
         while self.warmed < limit {
             let decode_index = index.decode_for_display(self.warmed)?;
-            if session.is_cached(decode_index) || index.is_undecodable_leading(decode_index) {
+            if session.is_cached(decode_index)
+                || session.is_missing(decode_index)
+                || index.is_undecodable_leading(decode_index)
+            {
                 self.warmed += 1;
             } else {
                 return Some(decode_index);
@@ -249,7 +259,7 @@ pub fn measure_playback(
                 gaps.push(gap);
                 last = now;
             }
-            Step::Waiting => {}
+            Step::Missing(_) | Step::Waiting => {}
             Step::End => break,
         }
     }

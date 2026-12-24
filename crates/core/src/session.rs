@@ -5,7 +5,7 @@ use std::sync::Arc;
 use streamlens_media::Source;
 
 use crate::cache::{CacheWindow, FrameCache};
-use crate::decode::{DecodeService, DecodedFrame};
+use crate::decode::{DecodeService, DecodedFrame, Pumped};
 use crate::index::{IndexHandle, IndexProgress, StreamIndex};
 use crate::indexer::{self, Indexer, Indexing, SharedAnalyzer};
 use crate::source::AuReader;
@@ -131,8 +131,12 @@ impl Session {
         if let Some(f) = self.cache.get(decode_index) {
             return Ok(f);
         }
-        for frame in self.decode.decode_to(decode_index)? {
+        let (frames, state) = self.decode.pump(decode_index, None)?;
+        for frame in frames {
             self.cache.insert(frame);
+        }
+        if state == Pumped::Missing {
+            return Err(Error::NoPicture(decode_index));
         }
         self.cache
             .get(decode_index)
@@ -141,7 +145,8 @@ impl Session {
 
     /// Budgeted cache warm-up: advances the streaming decoder toward
     /// `decode_index` for at most `budget`, caching everything emitted, and
-    /// returns whether the frame is now cached. Decoding continues on the
+    /// returns whether that is done: the frame is cached, or known to be
+    /// missing. Decoding continues on the
     /// pipeline's own thread between calls, so callers can hide decodes far
     /// longer than one budget inside idle gaps.
     pub fn warm_toward(
@@ -158,11 +163,11 @@ impl Session {
         if self.cache.contains(decode_index) {
             return Ok(true);
         }
-        let (frames, done) = self.decode.pump(decode_index, Some(budget))?;
+        let (frames, state) = self.decode.pump(decode_index, Some(budget))?;
         for frame in frames {
             self.cache.insert(frame);
         }
-        Ok(done)
+        Ok(state == Pumped::Emitted || self.decode.is_missing(decode_index))
     }
 
     /// Enables/disables reconstruction-stage capture. Cached frames were
@@ -177,6 +182,11 @@ impl Session {
     /// Whether a decoded frame is already cached (no decode needed).
     pub fn is_cached(&self, decode_index: u32) -> bool {
         self.cache.contains(decode_index)
+    }
+
+    /// Whether the decoder is known to produce no picture for the frame.
+    pub fn is_missing(&self, decode_index: u32) -> bool {
+        self.decode.is_missing(decode_index)
     }
 
     /// The window of decoded frames kept around the playhead.

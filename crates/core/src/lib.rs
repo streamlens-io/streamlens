@@ -35,6 +35,8 @@ pub enum Error {
     NoVideoStream(String),
     #[error("pipeline error: {0}")]
     Pipeline(String),
+    #[error("the decoder produced no picture for frame {0}")]
+    NoPicture(u32),
     #[error("unsupported codec: {0}")]
     UnsupportedCodec(String),
 }

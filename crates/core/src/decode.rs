@@ -44,6 +44,18 @@ pub struct DecodeService {
     /// is open).
     stages: bool,
     live: Option<LiveDecoder>,
+    /// Frames that a decode from their own keyframe did not produce.
+    missing: HashSet<u32>,
+}
+
+/// How far a [`DecodeService::pump`] got with its target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pumped {
+    Emitted,
+    /// The budget is spent.
+    Pending,
+    /// The decoder dropped the target.
+    Missing,
 }
 
 /// How many access units past the target we are willing to feed before
@@ -151,6 +163,7 @@ impl DecodeService {
             reader: Arc::new(Mutex::new(None)),
             stages: false,
             live: None,
+            missing: HashSet::new(),
         }
     }
 
@@ -167,27 +180,29 @@ impl DecodeService {
         self.stages
     }
 
-    /// Decodes until `target` has been emitted, returning every newly
-    /// emitted frame (the caller caches them). Cheap when stepping forward
-    /// or playing: one or two access units per call, no decoder restarts
-    /// across GOP boundaries.
-    pub fn decode_to(&mut self, target: u32) -> Result<Vec<DecodedFrame>, Error> {
-        let (frames, done) = self.pump(target, None)?;
-        debug_assert!(done, "unbudgeted pump completes or errors");
-        Ok(frames)
+    /// Whether another decode of the frame is known to be useless.
+    pub fn is_missing(&self, decode_index: u32) -> bool {
+        self.missing.contains(&decode_index)
     }
 
-    /// Time-budgeted variant of [`Self::decode_to`]: feeds and collects for
-    /// at most `budget`, then returns whatever was emitted plus whether
-    /// `target` itself came out. Decoding runs on the decoder's own thread,
-    /// so it continues between calls — repeated pumps hide decodes far
-    /// longer than one budget (5K keyframes) without ever blocking the
-    /// caller. `None` = run until the target is out or known to be missing.
+    /// Decodes toward `target`, returning every newly emitted frame (the
+    /// caller caches them) and what happened to the target. Cheap when
+    /// stepping forward or playing: one or two access units per call, no
+    /// decoder restarts across GOP boundaries.
+    ///
+    /// Feeds and collects for at most `budget`. Decoding runs on the
+    /// decoder's own thread, so it continues between calls — repeated pumps
+    /// hide decodes far longer than one budget (5K keyframes) without ever
+    /// blocking the caller. `None` = run until the target is out or known
+    /// to be missing.
     pub fn pump(
         &mut self,
         target: u32,
         budget: Option<Duration>,
-    ) -> Result<(Vec<DecodedFrame>, bool), Error> {
+    ) -> Result<(Vec<DecodedFrame>, Pumped), Error> {
+        if self.is_missing(target) {
+            return Ok((Vec::new(), Pumped::Missing));
+        }
         let index = self.index.get();
         let index = &*index;
         if !self
@@ -217,15 +232,15 @@ impl DecodeService {
         }
     }
 
-    /// Feeds and collects until `target` is out (`Ok(true)`), the deadline
-    /// passes (`Ok(false)`) or the target is known to be missing.
+    /// Feeds and collects until `target` is out, the deadline passes or the
+    /// target is known to be missing.
     fn advance(
         &mut self,
         index: &StreamIndex,
         target: u32,
         deadline: Option<Instant>,
         out: &mut Vec<DecodedFrame>,
-    ) -> Result<bool, Error> {
+    ) -> Result<Pumped, Error> {
         let n = index.frames.len() as u32;
         let live = self.live.as_mut().expect("live decoder set by pump");
         loop {
@@ -257,7 +272,7 @@ impl DecodeService {
                     .recv_timeout(d.saturating_duration_since(Instant::now()))
                 {
                     Ok(msg) => Some(msg),
-                    Err(RecvTimeoutError::Timeout) => return Ok(false),
+                    Err(RecvTimeoutError::Timeout) => return Ok(Pumped::Pending),
                     Err(RecvTimeoutError::Disconnected) => None,
                 },
             };
@@ -272,12 +287,16 @@ impl DecodeService {
                 if live.finished {
                     self.live = None;
                 }
-                return Ok(true);
+                return Ok(Pumped::Emitted);
             }
             if live.finished {
-                return Err(Error::Pipeline(format!(
-                    "decoder produced no picture for frame {target}"
-                )));
+                // A decoder that started at an earlier keyframe can carry
+                // damage over; only a start at the frame's own one counts.
+                self.missing.extend((live.start..live.fed).filter(|i| {
+                    !live.emitted.contains(i) && index.start_keyframe(*i) == Some(live.start)
+                }));
+                self.live = None;
+                return Ok(Pumped::Missing);
             }
         }
     }

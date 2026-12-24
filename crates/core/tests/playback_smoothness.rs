@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use streamlens_core::playback::measure_playback;
-use streamlens_core::Session;
+use streamlens_core::{Error, Playback, Session, Step};
 
 fn fixture(name: &str) -> std::path::PathBuf {
     std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures")).join(name)
@@ -285,4 +285,41 @@ fn stress_1080p120_h264() {
         "1080p120 max emission gap {:?}",
         stats.max_gap
     );
+}
+
+/// libde265 loses the pictures after a run of empty NALs, up to the next
+/// keyframe.
+#[test]
+fn plays_over_missing_pictures() {
+    let mut data = std::fs::read(fixture("hevc_8bit.265")).unwrap();
+    let middle = data.len() / 2;
+    let hole = (middle..data.len())
+        .find(|&i| data[i..i + 4] == [0, 0, 0, 1])
+        .unwrap();
+    data.splice(hole..hole, [0, 0, 0, 1].repeat(200));
+    let path = std::env::temp_dir().join(format!("streamlens-lost-{}.265", std::process::id()));
+    std::fs::write(&path, data).unwrap();
+
+    let mut session = Session::open(&path, |_| {}).unwrap();
+    let mut playback = Playback::new(&session, 0, true);
+    let (mut shown, mut missing) = (Vec::new(), Vec::new());
+    loop {
+        match playback.step(&mut session).unwrap() {
+            Step::Frame(f) => shown.push(f.decode_index),
+            Step::Missing(i) => missing.push(i),
+            Step::Waiting => {}
+            Step::End => break,
+        }
+    }
+    let index = session.index();
+    assert!(!missing.is_empty());
+    assert_eq!(shown.len() + missing.len(), index.frames.len());
+    // The next keyframe ends the damage.
+    let damaged = missing.iter().map(|&i| index.keyframe_before(i));
+    assert!(damaged.clone().min() == damaged.max(), "{missing:?}");
+    for i in missing {
+        assert!(matches!(session.frame(i), Err(Error::NoPicture(n)) if n == i));
+    }
+    // Windows refuses while the decoder thread has the file open.
+    std::fs::remove_file(&path).ok();
 }

@@ -164,7 +164,13 @@ impl Worker {
             let event = match p.step(s) {
                 Ok(Step::Frame(frame)) => Event::Frame(frame),
                 Ok(Step::Waiting) => return true,
-                Ok(Step::End) | Err(_) => {
+                Ok(Step::Missing(idx)) => {
+                    Event::Error(streamlens_core::Error::NoPicture(idx).to_string())
+                }
+                end @ (Ok(Step::End) | Err(_)) => {
+                    if let Err(e) = end {
+                        self.send(Event::Error(e.to_string()));
+                    }
                     self.play = None;
                     self.set_sweep_paused(false);
                     Event::PlayEnded
