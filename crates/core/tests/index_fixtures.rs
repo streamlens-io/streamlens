@@ -1,5 +1,7 @@
 //! Indexing pass against the committed fixtures, across containers.
 
+mod h264_writer;
+
 use streamlens_core::Indexer;
 use streamlens_types::{Codec, FrameType};
 
@@ -140,4 +142,82 @@ fn raw_es_frames_tile_the_file() {
         }
         assert_eq!(expect, file_size, "{name}");
     }
+}
+
+/// After MMCO 5 the POC starts at 0 again, so the POCs before and after it
+/// do not compare.
+#[test]
+fn h264_mmco5_starts_a_new_display_period() {
+    use h264_writer::Picture;
+    let pictures = [
+        (
+            0,
+            Picture {
+                idr: true,
+                reference: true,
+                ..Default::default()
+            },
+        ),
+        (
+            2,
+            Picture {
+                reference: true,
+                frame_num: 1,
+                poc_lsb: 4,
+                ..Default::default()
+            },
+        ),
+        (
+            1,
+            Picture {
+                frame_num: 2,
+                poc_lsb: 2,
+                ..Default::default()
+            },
+        ),
+        (
+            3,
+            Picture {
+                reference: true,
+                frame_num: 2,
+                poc_lsb: 8,
+                mmco5: true,
+                ..Default::default()
+            },
+        ),
+        (
+            5,
+            Picture {
+                reference: true,
+                frame_num: 1,
+                poc_lsb: 4,
+                ..Default::default()
+            },
+        ),
+        (
+            4,
+            Picture {
+                frame_num: 2,
+                poc_lsb: 2,
+                ..Default::default()
+            },
+        ),
+    ];
+    let mut stream = h264_writer::parameter_sets();
+    for (_, picture) in pictures {
+        stream.extend(h264_writer::picture(Picture {
+            value: 16,
+            ..picture
+        }));
+    }
+    let path = std::env::temp_dir().join(format!("streamlens-mmco5-{}.264", std::process::id()));
+    std::fs::write(&path, stream).unwrap();
+    let index = Indexer.index(&*path, |_| {});
+    std::fs::remove_file(&path).unwrap();
+
+    let frames = index.expect("index").0.frames;
+    let order: Vec<u32> = frames.iter().map(|f| f.display_index).collect();
+    assert_eq!(order, pictures.map(|(display_index, _)| display_index));
+    let pocs: Vec<i32> = frames.iter().map(|f| f.poc).collect();
+    assert_eq!(pocs, [0, 4, 2, 0, 4, 2]);
 }

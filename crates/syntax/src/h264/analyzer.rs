@@ -182,9 +182,11 @@ impl AuAnalyzer for H264Analyzer {
         Some(AuSummary {
             frame_type,
             is_idr,
+            restarts_poc: is_idr || mmco5,
             is_keyframe,
             is_rasl: is_leading,
-            poc,
+            // MMCO 5 makes PicOrderCnt of its own picture 0 too (8.2.1).
+            poc: if mmco5 { 0 } else { poc },
             temporal_id: 0,
             slice_qp: sh.slice_qp,
             slice_count,

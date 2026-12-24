@@ -278,7 +278,7 @@ struct Builder {
     display_to_decode: Chunked<u32>,
     insertions: HashMap<u32, ParamInsertion>,
     diags: Diagnostics,
-    /// Frames analyzed but not published yet, with their IDR period.
+    /// Frames analyzed but not published yet, with their POC period.
     pending: Vec<Pending>,
     period: u32,
     /// Insertions repeat the same parameter sets; share the bytes.
@@ -286,7 +286,7 @@ struct Builder {
     stats: StatsAcc,
 }
 
-/// Display order: by IDR period, then POC, decode order breaking ties.
+/// Display order: by POC period, then POC, decode order breaking ties.
 fn display_key(p: &Pending) -> (u32, i32, u32) {
     (p.2, p.0.poc, p.0.decode_index)
 }
@@ -317,7 +317,7 @@ impl Builder {
         summary: AuSummary,
         insertion: Option<(usize, Vec<u8>)>,
     ) {
-        if frame.is_idr && frame.decode_index != 0 {
+        if summary.restarts_poc && frame.decode_index != 0 {
             self.period += 1;
         }
         if let Some((at, bytes)) = insertion {
