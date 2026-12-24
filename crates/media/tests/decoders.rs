@@ -41,7 +41,8 @@ fn decode_all_counting(name: &str, stages: bool) -> (Vec<Picture>, u32) {
 /// display order.
 fn ffmpeg_frames(name: &str, pix_fmt: &str, frame_bytes: usize) -> Vec<Vec<u8>> {
     let out = std::process::Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
+        // Without the flag, FFmpeg can round the left crop down (x86).
+        .args(["-v", "error", "-flags", "unaligned", "-i"])
         .arg(fixture(name))
         .args(["-f", "rawvideo", "-pix_fmt", pix_fmt, "-"])
         .output()
