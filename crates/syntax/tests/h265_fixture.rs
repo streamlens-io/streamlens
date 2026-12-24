@@ -1,6 +1,7 @@
 //! End-to-end syntax test against the committed x265 fixture
 //! (320x240, Main profile 8-bit, bframes=2, keyint=25, 3 s @ 25 fps = 75 frames).
 
+use streamlens_syntax::analyzer::RecordedNal;
 use streamlens_syntax::bitread::BitReader;
 use streamlens_syntax::diag::{Diagnostics, Severity};
 use streamlens_syntax::h265::{pps::parse_pps, H265Analyzer, NalType};
@@ -211,4 +212,47 @@ fn damaged_reference_count_is_an_error() {
     assert!(!error(14).contains("num_ref_idx_l0"), "{}", error(14));
     assert!(error(15).contains("num_ref_idx_l0"), "{}", error(15));
     assert!(error(4_000_000_000).contains("num_ref_idx_l0"));
+}
+
+/// Another layer (second view, alpha) in the same access units: here a copy
+/// of the parameter sets and slices with other contents.
+#[test]
+fn ignores_other_layers() {
+    let base = fixture();
+    let other = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/hevc_transform_skip.265"
+    ))
+    .unwrap();
+    let others = split_aus(&other);
+
+    let mut expected = H265Analyzer::new();
+    let mut analyzer = H265Analyzer::new();
+    let mut diags = Diagnostics::default();
+    for (i, au) in split_aus(&base).into_iter().take(others.len()).enumerate() {
+        let mut both = au.to_vec();
+        for nal in iter_nals(others[i]) {
+            both.extend_from_slice(&[0, 0, 0, 1]);
+            both.extend_from_slice(nal.bytes);
+            let header = both.len() - nal.bytes.len();
+            both[header + 1] |= 1 << 3; // nuh_layer_id = 1
+        }
+        let i = i as u32;
+        let want = expected.analyze(i, au, &mut diags).unwrap();
+        let got = analyzer.analyze(i, &both, &mut diags).unwrap();
+        assert_eq!(got.slice_count, want.slice_count);
+        assert_eq!((got.poc, got.slice_qp), (want.poc, want.slice_qp));
+        assert!(got.nals.len() > want.nals.len());
+
+        let trees = |nals: Vec<RecordedNal>| -> Vec<String> {
+            nals.iter()
+                .map(|n| format!("{:?} {:?}", n.tree, n.error))
+                .collect()
+        };
+        let want = trees(expected.record_au(i, au));
+        let got = trees(analyzer.record_au(i, &both));
+        assert_eq!(got[..want.len()], want);
+        assert!(got.iter().all(|t| t.ends_with(" None")));
+    }
+    assert!(diags.items.is_empty());
 }

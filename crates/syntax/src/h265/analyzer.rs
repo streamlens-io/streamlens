@@ -86,6 +86,12 @@ impl AuAnalyzer for H265Analyzer {
                 }
             };
 
+            // The base layer is the video; a second view or alpha layer has
+            // parameter sets, slices and SEI of its own (F.8.1).
+            if header.nuh_layer_id > 0 {
+                continue;
+            }
+
             let result: Result<(), crate::Error> = (|| {
                 match header.nal_type {
                     NalType::Vps => {
@@ -268,6 +274,10 @@ impl AuAnalyzer for H265Analyzer {
             let mut r = BitReader::with_sink(&rbsp, Recorder::default());
             let result: Result<(), crate::Error> = (|| {
                 let header = h265::parse_nal_header(&mut r)?;
+                // The other layers have their own syntax (annex F).
+                if header.nuh_layer_id > 0 {
+                    return Ok(());
+                }
                 match header.nal_type {
                     NalType::Aud => {
                         r.u(3, "pic_type")?;
