@@ -491,7 +491,7 @@ impl StatsAcc {
         StreamStats {
             type_counts: self.type_counts,
             type_bytes: self.type_bytes,
-            keyframe_distance: (n > 0).then(|| (min, sum as f32 / n as f32, max)),
+            keyframe_distance: (n > 0).then_some((min, sum as f32 / n as f32, max)),
         }
     }
 
