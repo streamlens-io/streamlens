@@ -34,6 +34,11 @@ struct RefPicSets {
 }
 
 impl Dpb {
+    /// No picture is a reference after the end of a sequence.
+    pub fn clear(&mut self) {
+        self.pics.clear();
+    }
+
     /// Compute the reference picture sets for the current picture (8.3.2),
     /// update DPB, and build ref lists L0/L1.
     #[allow(clippy::too_many_arguments)]

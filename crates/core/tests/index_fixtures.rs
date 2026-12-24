@@ -221,3 +221,40 @@ fn h264_mmco5_starts_a_new_display_period() {
     let pocs: Vec<i32> = frames.iter().map(|f| f.poc).collect();
     assert_eq!(pocs, [0, 4, 2, 0, 4, 2]);
 }
+
+/// The second part of these streams starts with an open GOP and a POC that the
+/// first part has too. All its pictures come after the first part.
+#[test]
+fn h265_spliced_streams_keep_the_display_order() {
+    let stream = std::fs::read(fixture("hevc_8bit.265")).unwrap();
+    let frames: Vec<_> = index("hevc_8bit.265").frames.iter().cloned().collect();
+    let cut = 1 + frames[1..].iter().position(|f| f.is_keyframe).unwrap();
+    let mut expected: Vec<u32> = frames.iter().map(|f| f.display_index).collect();
+    let first = *expected[cut..].iter().min().unwrap();
+    expected.extend_from_within(cut..);
+    for display_index in &mut expected[frames.len()..] {
+        *display_index += frames.len() as u32 - first;
+    }
+
+    let tail = &stream[frames[cut].file_offset as usize..];
+    let cra = tail
+        .windows(4)
+        .position(|w| w == [0, 0, 1, 21 << 1])
+        .unwrap()
+        + 3;
+    let mut bla = tail.to_vec();
+    bla[cra] = 16 << 1; // BLA_W_LP
+    let mut after_eos = vec![0, 0, 0, 1, 36 << 1, 1]; // end of sequence
+    after_eos.extend(tail);
+
+    for (name, tail) in [("bla", bla), ("eos", after_eos)] {
+        let file = format!("streamlens-{name}-{}.265", std::process::id());
+        let path = std::env::temp_dir().join(file);
+        std::fs::write(&path, [&stream[..], &tail].concat()).unwrap();
+        let index = Indexer.index(&*path, |_| {});
+        std::fs::remove_file(&path).unwrap();
+        let frames = index.expect("index").0.frames;
+        let order: Vec<u32> = frames.iter().map(|f| f.display_index).collect();
+        assert_eq!(order, expected, "{name}");
+    }
+}
