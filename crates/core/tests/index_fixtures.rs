@@ -377,3 +377,36 @@ fn indexes_the_frames_of_a_cut_off_mp4() {
     assert_eq!(index.frames.len(), 40);
     assert!(!index.diagnostics.items.is_empty());
 }
+
+#[test]
+fn reads_the_colors_of_the_stream() {
+    for (name, bsf, format) in [
+        ("h264_prog.264", "h264_metadata", "h264"),
+        ("hevc_8bit.265", "hevc_metadata", "hevc"),
+    ] {
+        let info = |path: &std::path::Path| {
+            let index = streamlens_core::Session::open(path, |_| {})
+                .unwrap()
+                .index();
+            (index.info.full_range, index.info.matrix_coefficients)
+        };
+        assert_eq!(info(&fixture(name)), (false, None), "{name}");
+
+        let path =
+            std::env::temp_dir().join(format!("streamlens-colors-{}.{format}", std::process::id()));
+        let status = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-i"])
+            .arg(fixture(name))
+            .args(["-c", "copy", "-bsf:v"])
+            .arg(format!(
+                "{bsf}=video_full_range_flag=1:matrix_coefficients=5"
+            ))
+            .args(["-f", format])
+            .arg(&path)
+            .status()
+            .expect("ffmpeg available");
+        assert!(status.success());
+        assert_eq!(info(&path), (true, Some(5)), "{name}");
+        std::fs::remove_file(&path).ok();
+    }
+}

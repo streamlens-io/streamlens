@@ -43,7 +43,8 @@ pub struct Vui {
     pub video_full_range_flag: bool,
     pub colour_primaries: u8,
     pub transfer_characteristics: u8,
-    pub matrix_coefficients: u8,
+    /// `None` without a colour description.
+    pub matrix_coefficients: Option<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -308,7 +309,7 @@ fn parse_vui<S: FieldSink>(r: &mut BitReader<'_, S>) -> Result<Vui, Error> {
             if r.flag("colour_description_present_flag")? {
                 vui.colour_primaries = r.u(8, "colour_primaries")? as u8;
                 vui.transfer_characteristics = r.u(8, "transfer_characteristics")? as u8;
-                vui.matrix_coefficients = r.u(8, "matrix_coefficients")? as u8;
+                vui.matrix_coefficients = Some(r.u(8, "matrix_coefficients")? as u8);
             }
         }
         if r.flag("chroma_loc_info_present_flag")? {

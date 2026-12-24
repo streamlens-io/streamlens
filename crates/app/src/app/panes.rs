@@ -5,7 +5,7 @@ use iced::{Element, Fill};
 
 use crate::panels::{self, Tab};
 use crate::theme;
-use crate::widgets::frame_view::{self, FrameView, Zoom};
+use crate::widgets::frame_view::{self, ColorMatrix, FrameView, Zoom};
 
 use super::{frame_type_name, App, DiffMode, Message, Stage};
 
@@ -67,6 +67,7 @@ impl App {
             Message::MemorizeFrame,
         ));
 
+        let (matrix, full_range) = self.image_colors();
         let view = shader(FrameView {
             frame: self.frame.as_ref(),
             override_image: self.stage_image.as_ref(),
@@ -75,7 +76,8 @@ impl App {
             zoom: self.zoom,
             center: self.view_center,
             channel: self.channel,
-            matrix: self.matrix,
+            matrix,
+            full_range,
             segments: &self.segments,
             glyphs: &self.glyphs,
             interactive: true,
@@ -103,6 +105,16 @@ impl App {
         column![stage_tabs.wrap(), view, caption].into()
     }
 
+    /// Matrix and full range flag of the displayed image. The heat ramp has
+    /// its own colors, not those of the stream.
+    fn image_colors(&self) -> (ColorMatrix, bool) {
+        if self.diff == DiffMode::Temperature {
+            return (ColorMatrix::Bt709, false);
+        }
+        let full_range = self.index.as_ref().is_some_and(|i| i.info.full_range);
+        (self.matrix, full_range)
+    }
+
     /// Block Info pane: magnified view of the locked block, or else the one
     /// under the cursor, with everything known about it below.
     pub(super) fn block_pane(&self) -> Element<'_, Message> {
@@ -121,6 +133,7 @@ impl App {
         let (Some((x, y)), Some(frame)) = (pixel, self.frame.as_ref()) else {
             return column![].height(0).into();
         };
+        let (matrix, full_range) = self.image_colors();
         let rect = frame.analysis.cu_at(x, y).map(|cu| cu.rect);
         const PANE: f32 = 200.0;
         let (caption, zoom, center) = match rect {
@@ -148,7 +161,8 @@ impl App {
                 zoom: Zoom::Manual(zoom),
                 center,
                 channel: self.channel,
-                matrix: self.matrix,
+                matrix,
+                full_range,
                 segments: &self.segments,
                 glyphs: &self.glyphs,
                 interactive: false,

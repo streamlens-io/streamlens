@@ -250,6 +250,8 @@ impl AuAnalyzer for H265Analyzer {
             }
             .to_string(),
             frame_rate: sps.frame_rate(),
+            full_range: sps.vui.as_ref().is_some_and(|v| v.video_full_range_flag),
+            matrix_coefficients: sps.vui.as_ref().and_then(|v| v.matrix_coefficients),
         })
     }
 

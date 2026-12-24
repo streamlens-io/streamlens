@@ -5,12 +5,14 @@
 struct Uniforms {
     // xy: scale, zw: offset (NDC)
     transform: vec4<f32>,
-    // x: matrix selector (0 = BT.601, 1 = BT.709, 2 = BT.2020)
+    // x: matrix selector (0 = BT.601, 1 = BT.709, 2 = BT.2020, 3 = RGB)
     // y: weight of the R channel, w: weight of the G channel. 8-bit planes
     //    are R8Unorm (1, 0); deeper planes are RG8Unorm holding the low and
     //    high byte of each little-endian u16 sample (255/max, 65280/max).
     // z: channel mode (0 = color, 1 = Y, 2 = U, 3 = V)
     params: vec4<f32>,
+    // Sample range: xy: luma offset and scale, zw: chroma offset and scale
+    range: vec4<f32>,
 }
 
 @group(0) @binding(0) var y_tex: texture_2d<f32>;
@@ -40,13 +42,13 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
 }
 
 fn yuv_to_rgb(yuv: vec3<f32>, selector: f32) -> vec3<f32> {
-    let y = yuv.x;
-    let u = yuv.y - 0.5;
-    let v = yuv.z - 0.5;
-    // Limited-range coefficients.
-    let yl = (y - 16.0 / 255.0) * (255.0 / 219.0);
-    let uc = u * (255.0 / 224.0);
-    let vc = v * (255.0 / 224.0);
+    let range = uniforms.range;
+    if selector > 2.5 { // G, B, R planes, all with the range of luma
+        return (yuv.zxy - range.x) * range.y;
+    }
+    let yl = (yuv.x - range.x) * range.y;
+    let uc = (yuv.y - range.z) * range.w;
+    let vc = (yuv.z - range.z) * range.w;
     if selector < 0.5 { // BT.601
         return vec3<f32>(
             yl + 1.402 * vc,
