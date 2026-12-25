@@ -2,7 +2,7 @@
 
 mod h264_writer;
 
-use streamlens_core::Indexer;
+use streamlens_core::{HeldPicture, Indexer};
 use streamlens_types::{Codec, FrameType};
 
 fn fixture(name: &str) -> std::path::PathBuf {
@@ -181,7 +181,7 @@ fn h264_mmco5_starts_a_new_display_period() {
                 reference: true,
                 frame_num: 2,
                 poc_lsb: 8,
-                mmco5: true,
+                mmcos: &[5],
                 ..Default::default()
             },
         ),
@@ -220,6 +220,52 @@ fn h264_mmco5_starts_a_new_display_period() {
     assert_eq!(order, pictures.map(|(display_index, _)| display_index));
     let pocs: Vec<i32> = frames.iter().map(|f| f.poc).collect();
     assert_eq!(pocs, [0, 4, 2, 0, 4, 2]);
+}
+
+/// The picture with frame_num 3 is lost; the one with frame_num 1 is a
+/// long-term picture (MMCO 4 and 6).
+#[test]
+fn h264_references_with_a_lost_and_a_long_term_picture() {
+    use h264_writer::Picture;
+    let mut stream = h264_writer::parameter_sets(false);
+    for (frame_num, mmcos) in [(0, &[][..]), (1, &[4, 1, 6, 0]), (2, &[]), (4, &[])] {
+        stream.extend(h264_writer::picture(Picture {
+            idr: frame_num == 0,
+            reference: true,
+            frame_num,
+            poc_lsb: 2 * frame_num,
+            mmcos,
+            value: 16,
+            ..Default::default()
+        }));
+    }
+    let path = std::env::temp_dir().join(format!("streamlens-refs-{}.264", std::process::id()));
+    std::fs::write(&path, stream).unwrap();
+    let index = Indexer.index(&*path, |_| {});
+    std::fs::remove_file(&path).unwrap();
+    let index = index.expect("index").0;
+
+    let picture = |decode_index, long_term| HeldPicture::Decoded {
+        decode_index,
+        long_term,
+    };
+    let lost = HeldPicture::Missing {
+        name: "frame_num",
+        value: 3,
+    };
+    let held: Vec<&[HeldPicture]> = index.analysis.iter().map(|a| &*a.held).collect();
+    let expected: [&[HeldPicture]; 4] = [
+        &[],
+        &[picture(0, false)],
+        // Two places (max_num_ref_frames): the new ones evict picture 0, then 2.
+        &[picture(0, false), picture(1, true)],
+        &[picture(1, true), lost],
+    ];
+    assert_eq!(held, expected);
+    let problems: Vec<_> = index.diagnostics.iter().collect();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].decode_index, 3);
+    assert!(problems[0].message.starts_with("frame_num jumps to 4: 1 "));
 }
 
 /// In raw H.264 each field is an access unit of its own; two of them make a

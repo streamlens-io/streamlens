@@ -194,7 +194,7 @@ Rendering: three custom wgpu pipelines inside iced `shader` widgets —
 `panels/` holds one module per panel, with its own state and messages where
 it has any: the side panels (Info/Stream/Headers/Stats), the Block Info view
 shown in its own pane with a cursor-following magnifier, and the tabs of the
-dock at the bottom (Errors), which the status bar opens and closes.
+dock at the bottom (Errors, DPB), which the status bar opens and closes.
 `stages.rs` the stage/diff image conversions.
 
 ## Reading order

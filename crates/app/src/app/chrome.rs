@@ -433,7 +433,11 @@ impl App {
 
         container(
             row![
-                dock_tab(problems, DockTab::Errors),
+                row![
+                    dock_tab(problems, DockTab::Errors),
+                    dock_tab(DockTab::Dpb.label().into(), DockTab::Dpb),
+                ]
+                .spacing(2),
                 text(left).size(11).font(iced::Font::MONOSPACE),
                 iced::widget::space::horizontal(),
                 text(middle).size(11).font(iced::Font::MONOSPACE),

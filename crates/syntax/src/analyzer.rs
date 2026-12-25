@@ -21,6 +21,21 @@ pub struct NalSummary {
     pub inserted: bool,
 }
 
+/// A reference picture in the decoded picture buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldPicture {
+    Decoded {
+        decode_index: u32,
+        long_term: bool,
+    },
+    /// A picture that the stream refers to, or counts, but does not have;
+    /// known by the value of this syntax element or variable.
+    Missing {
+        name: &'static str,
+        value: i32,
+    },
+}
+
 /// Everything the syntax layer learns about one access unit.
 #[derive(Debug, Clone)]
 pub struct AuSummary {
@@ -52,6 +67,9 @@ pub struct AuSummary {
     /// Decode-order indices of the reference pictures in L0/L1 of the first
     /// slice.
     pub ref_frames: [Vec<u32>; 2],
+    /// The reference pictures in the decoded picture buffer while this
+    /// picture is decoded.
+    pub held: Box<[HeldPicture]>,
     pub nals: Vec<NalSummary>,
 }
 

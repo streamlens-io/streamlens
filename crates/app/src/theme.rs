@@ -20,6 +20,7 @@ pub fn frame_type_rgba(t: FrameType) -> [f32; 4] {
     [c.r, c.g, c.b, 1.0]
 }
 
+pub const ERROR: Color = Color::from_rgb8(0xE5, 0x48, 0x4D);
 pub const DIM: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.45);
 
 /// Section header: uppercase, small, dimmed ("STREAM", "FRAME", …).

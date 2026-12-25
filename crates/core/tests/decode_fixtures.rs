@@ -1,7 +1,7 @@
 //! Decode service test: index + decode specific frames, verify pixel
 //! geometry and GOP-cache behavior.
 
-use streamlens_core::Session;
+use streamlens_core::{HeldPicture, Session};
 
 fn fixture(name: &str) -> std::path::PathBuf {
     std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures")).join(name)
@@ -537,16 +537,46 @@ fn decodes_after_a_sample_of_zeros() {
     let mut session = Session::open(&path, |_| {}).unwrap();
     let damaged = session.index();
     assert_eq!(damaged.frames.len(), index.frames.len() - 1);
-    // The hole itself, and the gap that it leaves in the timestamps.
+    // The hole itself, the pictures that refer to it, and the gap that it
+    // leaves in the timestamps.
     let problems: Vec<_> = damaged.diagnostics.iter().collect();
-    assert_eq!(problems.len(), 2, "{problems:?}");
     assert_eq!(problems[0].decode_index, 40);
-    let gap = damaged.frames[problems[1].decode_index as usize].display_index;
-    assert_eq!(gap, hole.display_index);
-    assert!(problems[1].message.ends_with("room for 1 more"));
+    let (gap, missing) = problems[1..].split_last().unwrap();
+    let after_gap = damaged.frames[gap.decode_index as usize].display_index;
+    assert_eq!(after_gap, hole.display_index);
+    assert!(gap.message.ends_with("room for 1 more"));
+    let lost = format!(
+        "the reference picture with PicOrderCntVal {} is missing",
+        hole.poc
+    );
+    assert!(!missing.is_empty() && missing.iter().all(|p| p.message == lost));
     for i in 0..damaged.frames.len() as u32 {
         assert!(session.frame(i).is_ok(), "frame {i}");
     }
     // Windows refuses while the decoder thread has the file open.
     std::fs::remove_file(&path).ok();
+}
+
+/// libde265 names the picture of every motion vector; the index has it in the
+/// DPB of that frame.
+#[test]
+fn h265_motion_vectors_refer_to_held_pictures() {
+    let mut session = Session::open(fixture("hevc_8bit.265"), |_| {}).unwrap();
+    let index = session.index();
+    let mut checked = 0;
+    for n in 0..index.frames.len() {
+        let held = index.analysis[n].held.iter().map(|h| match h {
+            HeldPicture::Decoded { decode_index, .. } => index.frames[*decode_index as usize].poc,
+            HeldPicture::Missing { .. } => panic!("frame {n}: {h:?}"),
+        });
+        let held: Vec<i32> = held.collect();
+        let frame = session.frame(n as u32).unwrap();
+        for inter in frame.analysis.pus.iter().filter_map(|pu| pu.inter.as_ref()) {
+            for poc in inter.ref_poc.iter().flatten() {
+                assert!(held.contains(poc), "frame {n}: POC {poc} not in {held:?}");
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 1000, "{checked}");
 }
