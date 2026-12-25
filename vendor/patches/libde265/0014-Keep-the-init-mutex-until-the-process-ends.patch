@@ -1,0 +1,31 @@
+From c67ac38cc21a4be00dadc7249f7ffd9a2977f1f6 Mon Sep 17 00:00:00 2001
+From: Axel Tobieson <ax2070to-s@student.lu.se>
+Date: Fri, 25 Dec 2026 15:15:59 +0100
+Subject: [PATCH] Keep the init mutex until the process ends
+
+A decoder that starts or ends during exit() locked a destroyed mutex. The
+exception ended the process with a crash.
+---
+ libde265/de265.cc | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/libde265/de265.cc b/libde265/de265.cc
+index 84e755a..0432b6a 100644
+--- a/libde265/de265.cc
++++ b/libde265/de265.cc
+@@ -203,8 +203,10 @@ static int de265_init_count;
+ 
+ static std::mutex& de265_init_mutex()
+ {
+-  static std::mutex de265_init_mutex;
+-  return de265_init_mutex;
++  // Never destroyed: a decoder thread can still run while the process exits,
++  // and to lock a destroyed mutex throws on macOS.
++  static std::mutex* de265_init_mutex = new std::mutex;
++  return *de265_init_mutex;
+ }
+ 
+ 
+-- 
+2.39.5 (Apple Git-154)
+
