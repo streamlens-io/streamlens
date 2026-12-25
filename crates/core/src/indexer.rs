@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use streamlens_media::{AccessUnit, Demuxer, Source};
 use streamlens_syntax::analyzer::{NalSummary, StreamProps};
-use streamlens_syntax::diag::{Diagnostics, Severity};
+use streamlens_syntax::diag::{Diagnostic, Diagnostics, Severity};
 use streamlens_syntax::h264::H264Analyzer;
 use streamlens_syntax::h265::H265Analyzer;
 use streamlens_syntax::{AuAnalyzer, AuSummary};
@@ -208,10 +208,9 @@ fn run_pass(
         }
         to_keyframe = false;
         if let Some(damage) = &au.damage {
-            let offset = au.file_offset.unwrap_or(0);
             builder
                 .diags
-                .push(Severity::Error, offset, damage.to_string());
+                .push(analyzed, Severity::Error, damage.to_string());
         }
         let mut a = lock();
         if let Some(config) = au.new_config_nals {
@@ -219,11 +218,15 @@ fn run_pass(
         }
         // Packets without a picture (parameter sets only) are no frame;
         // the source reader passes them on with the next one.
+        let known = builder.diags.items.len();
         let Some(mut summary) = a.analyze(analyzed, au.data, &mut builder.diags) else {
             builder.read.add(&au);
             continue;
         };
         if summary.second_field {
+            for d in &mut builder.diags.items[known..] {
+                d.decode_index = analyzed - 1;
+            }
             builder.add_second_field(summary, &au);
             continue;
         }
@@ -311,7 +314,9 @@ struct Builder {
     analysis: Chunked<AuSummary>,
     display_to_decode: Chunked<u32>,
     insertions: HashMap<u32, ParamInsertion>,
+    /// Diagnostics of frames that are not published yet.
     diags: Diagnostics,
+    published_diags: Chunked<Diagnostic>,
     /// Frames analyzed but not published yet, with their POC period.
     pending: Vec<Pending>,
     read: ReadBytes,
@@ -339,6 +344,7 @@ impl Builder {
             display_to_decode: Chunked::default(),
             insertions: HashMap::new(),
             diags: Diagnostics::default(),
+            published_diags: Chunked::default(),
             pending: Vec::new(),
             read: ReadBytes::default(),
             period: 0,
@@ -443,6 +449,19 @@ impl Builder {
             batch.into_iter().map(|(f, s, _)| (f, s)).unzip();
         self.frames.extend(frames);
         self.analysis.extend(analysis);
+
+        // Parameter sets after the last frame belong to no frame.
+        let last = self.frames.len() as u32 - 1;
+        let pending = std::mem::take(&mut self.diags.items);
+        let (ready, pending): (Vec<_>, Vec<_>) = pending
+            .into_iter()
+            .partition(|d| all || d.decode_index <= last);
+        self.diags.items = pending;
+        self.published_diags
+            .extend(ready.into_iter().map(|d| Diagnostic {
+                decode_index: d.decode_index.min(last),
+                ..d
+            }));
         true
     }
 
@@ -470,7 +489,7 @@ impl Builder {
             display_to_decode: self.display_to_decode.clone(),
             qp_range: self.stats.qp_range,
             stats: self.stats.stats(),
-            diagnostics: self.diags.clone(),
+            diagnostics: self.published_diags.clone(),
             source: self.source.clone(),
             start_ns: self.start_ns,
             span_ns: self.span_ns,

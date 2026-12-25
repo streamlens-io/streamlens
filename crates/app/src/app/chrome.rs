@@ -8,12 +8,13 @@ use iced::{Element, Fill, Theme};
 use streamlens_core::DecodedFrame;
 use streamlens_types::FrameType;
 
+use crate::panels::DockTab;
 use crate::theme;
 use crate::widgets::barchart::{BarChart, ChartOrder};
 use crate::widgets::frame_view::{ChannelMode, ColorMatrix, Zoom};
 use crate::widgets::overview::Overview;
 
-use super::{frame_type_name, goto, title_style_container, App, Message, Overlay, Playback};
+use super::{frame_type_name, goto, title_style_container, App, Message, Overlay, Pane, Playback};
 
 impl App {
     pub(super) fn toolbar(&self) -> Element<'_, Message> {
@@ -290,6 +291,10 @@ impl App {
             }
         };
         let (first, _, visible) = self.chart_view;
+        // As many as the strip can show apart.
+        let marked = self.problems.marked();
+        let step = marked.len().div_ceil(2000).max(1);
+        let marked = marked.iter().copied().step_by(step).filter(|&d| d < n);
         let overview = match goto::timeline(index) {
             // Seconds from the stream start: the indexed part may start
             // mid-stream.
@@ -301,11 +306,13 @@ impl App {
                 };
                 let display = |i: u32| index.decode_for_display(i).unwrap_or(0);
                 let from = t(bar_to_decode(first));
+                let marks = marked.map(t).collect();
                 Overview {
                     total: len as f32 / 1e9,
                     indexed: (t(display(0)), t(display(n - 1))),
                     window: (from, t(bar_to_decode(first + visible)) - from),
                     current: t(self.current),
+                    marks,
                 }
             }
             None => Overview {
@@ -316,6 +323,12 @@ impl App {
                     ChartOrder::Decode => self.current,
                     ChartOrder::Display => index.frames[self.current as usize].display_index,
                 } as f32,
+                marks: marked
+                    .map(|d| match self.order {
+                        ChartOrder::Decode => d,
+                        ChartOrder::Display => index.frames[d as usize].display_index,
+                    } as f32)
+                    .collect(),
             },
         };
         container(canvas(overview).width(Fill).height(10))
@@ -408,17 +421,29 @@ impl App {
             String::new()
         };
 
+        let problems = match self.problems.count() {
+            0 => DockTab::Errors.label().to_string(),
+            n => format!("{} {n}", DockTab::Errors.label()),
+        };
+        let is_open = self.panes.iter().any(|(_, p)| *p == Pane::Dock);
+        let dock_tab = |label: String, tab| {
+            let active = is_open && self.dock == tab;
+            theme::dock_tab(label, active, Message::ToggleDock(tab))
+        };
+
         container(
             row![
+                dock_tab(problems, DockTab::Errors),
                 text(left).size(11).font(iced::Font::MONOSPACE),
                 iced::widget::space::horizontal(),
                 text(middle).size(11).font(iced::Font::MONOSPACE),
                 iced::widget::space::horizontal(),
                 text(right).size(11).font(iced::Font::MONOSPACE),
             ]
-            .spacing(10),
+            .spacing(10)
+            .align_y(iced::Alignment::Center),
         )
-        .padding([3, 8])
+        .padding([1, 8])
         .style(title_style_container)
         .into()
     }

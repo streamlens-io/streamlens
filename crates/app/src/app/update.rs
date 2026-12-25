@@ -5,7 +5,7 @@ use std::sync::Arc;
 use iced::widget::pane_grid;
 use iced::Task;
 
-use crate::panels::Tab;
+use crate::panels::{self, DockTab, Tab};
 use crate::widgets::barchart::{self, ChartOrder};
 use crate::widgets::frame_view::{self, ChannelMode, ColorMatrix, Zoom};
 use crate::widgets::overlays::{self};
@@ -14,7 +14,7 @@ use crate::worker::{self, Command};
 
 use streamlens_core::Source;
 
-use super::{dialogs, goto, App, DiffMode, Message, Overlay, Playback, Stage};
+use super::{dialogs, goto, App, DiffMode, Message, Overlay, Pane, Playback, Stage};
 
 impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -316,6 +316,16 @@ impl App {
                 self.headers.update(message);
                 Task::none()
             }
+            Message::ToggleDock(tab) => {
+                self.toggle_dock(tab);
+                Task::none()
+            }
+            Message::Problems(panels::problems::Message::Next(group)) => {
+                match self.problems.next(group, self.current) {
+                    Some(frame) => self.select_frame(frame),
+                    None => Task::none(),
+                }
+            }
             Message::DismissError => {
                 self.error = None;
                 Task::none()
@@ -470,6 +480,7 @@ impl App {
                 if index.complete {
                     self.indexing = None;
                 }
+                self.problems.read(&index);
                 let n = index.frames.len();
                 if self.index.is_some() {
                     // The index grew: keep the position, extend the
@@ -609,6 +620,7 @@ impl App {
         self.hovered_pixel = None;
         self.locked_pixel = None;
         self.headers.reset();
+        self.problems.reset();
         self.memory = None;
         self.stage_image = None;
         self.segments = Arc::new(Vec::new());
@@ -618,6 +630,30 @@ impl App {
         self.sweep_total = 0;
         self.psnr_series.clear();
         self.bits_series.clear();
+    }
+
+    pub(super) fn toggle_dock(&mut self, tab: DockTab) {
+        let dock = self.panes.iter().find(|(_, p)| **p == Pane::Dock);
+        match dock.map(|(pane, _)| *pane) {
+            Some(pane) if self.dock == tab => {
+                self.panes.close(pane);
+            }
+            Some(_) => {}
+            None => {
+                let Some((&any, _)) = self.panes.iter().next() else {
+                    return;
+                };
+                let axis = pane_grid::Axis::Horizontal;
+                let Some((dock, _)) = self.panes.split(axis, any, Pane::Dock) else {
+                    return;
+                };
+                self.panes.move_to_edge(dock, pane_grid::Edge::Bottom);
+                if let pane_grid::Node::Split { id, .. } = self.panes.layout() {
+                    self.panes.resize(*id, 0.65);
+                }
+            }
+        }
+        self.dock = tab;
     }
 
     fn select_frame(&mut self, decode_index: u32) -> Task<Message> {
@@ -747,6 +783,17 @@ mod tests {
         app.index = Some(Arc::new(index));
         app.worker = Some(tx);
         (app, rx)
+    }
+
+    #[test]
+    fn the_dock_opens_and_closes() {
+        let (mut app, _rx) = app();
+        let docks = |app: &App| app.panes.iter().filter(|(_, p)| **p == Pane::Dock).count();
+        assert_eq!(docks(&app), 0);
+        app.toggle_dock(DockTab::Errors);
+        assert_eq!((docks(&app), app.panes.len()), (1, 4));
+        app.toggle_dock(DockTab::Errors);
+        assert_eq!((docks(&app), app.panes.len()), (0, 3));
     }
 
     #[test]

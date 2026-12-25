@@ -120,6 +120,11 @@ pub fn segment<'a, M: Clone + 'a>(label: &'a str, active: bool, msg: M) -> Eleme
         .into()
 }
 
+/// Style of a row that is a button.
+pub fn flat_button(theme: &Theme, status: button::Status) -> button::Style {
+    flat_style(theme, status, false)
+}
+
 fn flat_style(theme: &Theme, status: button::Status, active: bool) -> button::Style {
     let palette = theme.extended_palette();
     let hovered = matches!(status, button::Status::Hovered);
@@ -140,6 +145,15 @@ fn flat_style(theme: &Theme, status: button::Status, active: bool) -> button::St
         },
         ..Default::default()
     }
+}
+
+/// Tab of the dock, in the status bar.
+pub fn dock_tab<'a, M: Clone + 'a>(label: String, active: bool, msg: M) -> Element<'a, M> {
+    button(text(label).size(11))
+        .padding([2, 8])
+        .style(move |theme: &Theme, status| flat_style(theme, status, active))
+        .on_press(msg)
+        .into()
 }
 
 /// Accent-filled call to action (the Open button).

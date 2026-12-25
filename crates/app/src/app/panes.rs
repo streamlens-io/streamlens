@@ -3,7 +3,7 @@
 use iced::widget::{button, column, container, row, shader, text};
 use iced::{Element, Fill};
 
-use crate::panels::{self, Tab};
+use crate::panels::{self, DockTab, Tab};
 use crate::theme;
 use crate::widgets::frame_view::{self, ColorMatrix, FrameView, Zoom};
 
@@ -24,6 +24,12 @@ impl App {
             }
         };
         column![bar, body].into()
+    }
+
+    pub(super) fn dock_pane(&self) -> Element<'_, Message> {
+        match self.dock {
+            DockTab::Errors => panels::problems::view(&self.problems).map(Message::Problems),
+        }
     }
 
     pub(super) fn video_pane(&self) -> Element<'_, Message> {

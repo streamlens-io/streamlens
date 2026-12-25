@@ -19,6 +19,8 @@ pub use indexer::Indexer;
 pub use playback::{Playback, Step};
 pub use session::{estimated_frame_bytes, Session};
 pub use streamlens_media::Source;
+/// The problems the index found.
+pub use streamlens_syntax::diag::{Diagnostic, Severity};
 /// Syntax trees for the Headers panel; re-exported so the UI depends on
 /// core only.
 pub use streamlens_syntax::{analyzer::RecordedNal, FieldNode, FieldValue};

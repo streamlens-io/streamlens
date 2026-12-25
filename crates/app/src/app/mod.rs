@@ -14,7 +14,7 @@ use iced::{Element, Fill, Subscription, Task, Theme};
 use streamlens_core::{DecodedFrame, Source, StreamIndex, SweepFrame};
 use streamlens_types::FrameType;
 
-use crate::panels::{self, Tab};
+use crate::panels::{self, DockTab, Tab};
 use crate::settings::Settings;
 use crate::widgets::barchart::{self, ChartOrder};
 use crate::widgets::frame_view::{self, ChannelMode, ColorMatrix, Zoom};
@@ -141,6 +141,8 @@ pub struct App {
     headers: panels::headers::State,
 
     panes: pane_grid::State<Pane>,
+    dock: DockTab,
+    problems: panels::problems::State,
     error: Option<String>,
 
     // Sweep state
@@ -176,6 +178,8 @@ enum Pane {
     Stream,
     Video,
     Block,
+    /// The dock at the bottom, when it is open.
+    Dock,
 }
 
 impl Pane {
@@ -184,6 +188,7 @@ impl Pane {
             Pane::Stream => "Stream",
             Pane::Video => "Video Out",
             Pane::Block => "Block Info",
+            Pane::Dock => "Details",
         }
     }
 }
@@ -225,6 +230,9 @@ pub enum Message {
     PaneDragged(pane_grid::DragEvent),
     SelectTab(Tab),
     Headers(panels::headers::Message),
+    /// Opens the dock on this tab, or closes it when it shows the tab.
+    ToggleDock(DockTab),
+    Problems(panels::problems::Message),
     DismissError,
     TogglePsnr(bool),
     OpenRefDialog,
@@ -291,7 +299,7 @@ impl App {
             }
         }
 
-        let app = Self {
+        let mut app = Self {
             worker: None,
             index: None,
             indexing: None,
@@ -331,6 +339,8 @@ impl App {
             tab: tab_from_env(),
             headers: panels::headers::State::default(),
             panes,
+            dock: DockTab::default(),
+            problems: panels::problems::State::default(),
             error: None,
             sweep: Vec::new(),
             sweep_done: 0,
@@ -349,6 +359,9 @@ impl App {
             goto_error: None,
             goto_outside: None,
         };
+        if let Some(tab) = dock_from_env() {
+            app.toggle_dock(tab);
+        }
         (app, Task::none())
     }
 
@@ -400,13 +413,20 @@ impl App {
                 Pane::Video => self.video_pane(),
                 Pane::Stream => self.side_pane(),
                 Pane::Block => self.block_pane(),
+                Pane::Dock => self.dock_pane(),
             };
             pane_grid::Content::new(body)
                 .style(pane_body_style)
                 .title_bar(
-                    pane_grid::TitleBar::new(text(pane.title()).size(11))
-                        .padding(4)
-                        .style(title_style),
+                    pane_grid::TitleBar::new(
+                        text(match pane {
+                            Pane::Dock => self.dock.label(),
+                            pane => pane.title(),
+                        })
+                        .size(11),
+                    )
+                    .padding(4)
+                    .style(title_style),
                 )
         })
         .on_resize(8, Message::PaneResized)
@@ -525,6 +545,14 @@ fn tab_from_env() -> Tab {
         Ok("headers") => Tab::Headers,
         Ok("stats") => Tab::Stats,
         _ => Tab::Info,
+    }
+}
+
+/// Debug/testing hook: STREAMLENS_DOCK=errors
+fn dock_from_env() -> Option<DockTab> {
+    match std::env::var("STREAMLENS_DOCK").as_deref() {
+        Ok("errors") => Some(DockTab::Errors),
+        _ => None,
     }
 }
 

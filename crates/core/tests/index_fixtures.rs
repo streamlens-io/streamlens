@@ -375,7 +375,8 @@ fn indexes_the_frames_of_a_cut_off_mp4() {
 
     let index = index.expect("index").0;
     assert_eq!(index.frames.len(), 40);
-    assert!(!index.diagnostics.items.is_empty());
+    let last = index.diagnostics.last().expect("the damage is reported");
+    assert_eq!(last.decode_index, 39, "the last frame there is");
 }
 
 #[test]
