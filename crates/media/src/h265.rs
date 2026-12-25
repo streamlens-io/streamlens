@@ -15,13 +15,17 @@ use crate::decode::{Decoder, Picture};
 use crate::ffi::de265::*;
 use crate::Error;
 
+/// More threads hardly decode a 4K picture faster.
+const MAX_THREADS: usize = 8;
+
 pub(crate) struct H265Decoder {
     ctx: *mut de265_decoder_context,
     capture: Capture,
 }
 
 // The decoder context is owned exclusively by this value and libde265 is
-// driven from one thread at a time.
+// driven from one thread at a time. Its worker threads run only during
+// `de265_decode`.
 unsafe impl Send for H265Decoder {}
 
 impl H265Decoder {
@@ -32,6 +36,9 @@ impl H265Decoder {
             return Err(Error::Decoder("de265_new_decoder returned null".into()));
         }
         enable_internals_params(ctx, capture);
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_THREADS));
+        // SAFETY: `ctx` is valid and has not decoded anything yet.
+        unsafe { de265_start_worker_threads(ctx, threads as i32) };
         Ok(Self { ctx, capture })
     }
 
