@@ -213,6 +213,11 @@ impl DecodeService {
         }
     }
 
+    /// Frees the decoder until the next pump.
+    pub fn stop(&mut self) {
+        self.live = None;
+    }
+
     pub fn capture(&self) -> Capture {
         self.capture
     }

@@ -13,6 +13,9 @@ use crate::indexer::{self, Indexer, Indexing, SharedAnalyzer};
 use crate::source::AuReader;
 use crate::Error;
 
+/// Frames that a session decodes again after a [`Session::rest`], at most.
+const MAX_REDECODE: u32 = 300;
+
 /// Estimated bytes of one decoded frame of this stream: the planes plus
 /// roughly half again for the per-block analysis arenas, plus the stage
 /// planes (predicted, unfiltered, i16 residual), the loop filter (a byte
@@ -203,6 +206,18 @@ impl Session {
             self.cache.insert(frame);
         }
         Ok(state == Pumped::Emitted || self.decode.is_missing(decode_index))
+    }
+
+    /// Frees the decoder and the cache of a session that pauses before
+    /// `next`. At a long distance from the keyframe it keeps them: the way
+    /// back would take too long.
+    pub(crate) fn rest(&mut self, next: u32) {
+        let index = self.index.get();
+        let near = |keyframe| next - keyframe <= MAX_REDECODE;
+        if (next as usize) < index.frames.len() && index.start_keyframe(next).is_some_and(near) {
+            self.decode.stop();
+            self.cache.clear();
+        }
     }
 
     /// Changes which costly parts of the analysis are captured. Cached

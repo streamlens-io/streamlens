@@ -131,6 +131,34 @@ fn sweep_psnr_with_reference() {
     );
 }
 
+/// A paused sweep frees its decoder; the results stay the same.
+#[test]
+fn pauses_do_not_change_the_results() {
+    let sweep = |file: &str, pauses: bool| {
+        let session = Session::open(fixture(file), |_| {}).unwrap();
+        let total = session.index().frames.len();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sweep = Sweep::spawn(session.share(), None, move |_, _, batch| {
+            tx.send(batch).unwrap();
+        });
+        let mut frames = Vec::new();
+        while frames.len() < total {
+            if pauses {
+                sweep.set_paused(true);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                sweep.set_paused(false);
+            }
+            let batch = rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap();
+            assert!(batch.problems.items.is_empty());
+            frames.extend(batch.frames);
+        }
+        format!("{frames:?}")
+    };
+    for file in ["h264_prog.mp4", "hevc_8bit.mp4"] {
+        assert_eq!(sweep(file, true), sweep(file, false), "{file}");
+    }
+}
+
 /// A stream cut in front of its second keyframe, with damage in the middle.
 #[test]
 fn sweep_says_why_a_picture_is_missing() {
