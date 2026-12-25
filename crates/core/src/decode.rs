@@ -62,6 +62,11 @@ pub enum Pumped {
 /// delay (one frame per thread, at most 16 threads by default).
 pub(crate) const REORDER_AHEAD: u32 = 48;
 
+/// How many outputs (a picture and an acknowledgement per access unit) can
+/// wait for the caller before the decoder thread stops. A 4K picture takes
+/// about 15 MB, and a paused sweep does not collect any.
+const WAITING_OUTPUT: usize = 16;
+
 enum Input {
     /// Decode every access unit up to and including this decode index.
     Feed(u32),
@@ -303,7 +308,7 @@ impl DecodeService {
     fn start_at(&mut self, keyframe: u32) -> Result<LiveDecoder, Error> {
         let decoder = streamlens_media::open_decoder(self.codec, self.capture)?;
         let (input, input_rx) = mpsc::channel();
-        let (output_tx, output) = mpsc::channel();
+        let (output_tx, output) = mpsc::sync_channel(WAITING_OUTPUT);
         let cancel = Arc::new(AtomicBool::new(false));
         let thread = DecoderThread {
             decoder,
@@ -347,7 +352,7 @@ struct DecoderThread {
 impl DecoderThread {
     /// Reads and decodes access units in order as far as requested, and
     /// reports every picture, then an acknowledgement per access unit.
-    fn run(mut self, input: mpsc::Receiver<Input>, output: mpsc::Sender<Output>) {
+    fn run(mut self, input: mpsc::Receiver<Input>, output: mpsc::SyncSender<Output>) {
         // A cancelled predecessor releases the reader at its next AU.
         let reader = self.reader.clone();
         let mut guard = reader.lock().unwrap_or_else(|e| e.into_inner());
@@ -412,7 +417,7 @@ impl DecoderThread {
 }
 
 /// Sends the pictures as frames; false when the receiver is gone.
-fn send_pictures(output: &mpsc::Sender<Output>, pictures: &mut Vec<Picture>) -> bool {
+fn send_pictures(output: &mpsc::SyncSender<Output>, pictures: &mut Vec<Picture>) -> bool {
     pictures.drain(..).all(|p| {
         output
             .send(Output::Frame(DecodedFrame {
