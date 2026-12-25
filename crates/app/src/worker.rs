@@ -33,10 +33,10 @@ pub enum Command {
         fast: bool,
     },
     Stop,
-    /// Enable/disable reconstruction-stage capture (invalidates the frame
-    /// cache; `refresh` is re-decoded and re-sent).
-    SetStages {
-        on: bool,
+    /// Change what the decoder captures (invalidates the frame cache;
+    /// `refresh` is re-decoded and re-sent).
+    SetCapture {
+        capture: Capture,
         refresh: u32,
     },
     /// A frame's AU with its syntax trees (Headers and Bytes panels).
@@ -222,12 +222,9 @@ impl Worker {
                 self.play = None;
                 self.set_sweep_paused(false);
             }
-            Command::SetStages { on, refresh } => {
+            Command::SetCapture { capture, refresh } => {
                 if let Some(s) = self.session.as_mut() {
-                    s.set_capture(Capture {
-                        stages: on,
-                        ..Default::default()
-                    });
+                    s.set_capture(capture);
                     self.deliver(refresh);
                 }
             }

@@ -2,11 +2,23 @@
 
 use iced::widget::{column, container, row, scrollable, text};
 use iced::{Element, Fill};
-use streamlens_types::FrameAnalysis;
+use streamlens_types::{FrameAnalysis, Sao};
 
 use super::pred_mode_color;
 use crate::app::Message;
 use crate::theme;
+
+fn sao_text(sao: &Sao) -> String {
+    let list = |offsets: &[i8; 4]| offsets.map(|o| format!("{o:+}")).join(" ");
+    match sao {
+        Sao::Off => "off".into(),
+        Sao::Band { position, offsets } => format!("band {position}: {}", list(offsets)),
+        Sao::Edge { class, offsets } => {
+            let direction = ["0°", "90°", "135°", "45°"][*class as usize & 3];
+            format!("edge {direction}: {}", list(offsets))
+        }
+    }
+}
 
 /// Block Info panel: everything about the block under the locked (or
 /// hovered) pixel.
@@ -41,6 +53,17 @@ pub fn view<'a>(
         ),
     ]
     .spacing(4);
+    if let Some(edges) = a.edge_strengths_at(x, y) {
+        col = col.push(theme::kv(
+            "Deblock 4×4",
+            format!("bS left {}, top {}", edges.left, edges.top),
+        ));
+    }
+    if let Some(sao) = a.sao_at(x, y) {
+        for (name, sao) in ["SAO Y", "SAO Cb", "SAO Cr"].into_iter().zip(sao) {
+            col = col.push(theme::kv(name, sao_text(sao)));
+        }
+    }
 
     let Some(cu) = a.cus_of(sb).iter().find(|cu| cu.rect.contains(x, y)) else {
         return scrollable(col.padding(12)).into();

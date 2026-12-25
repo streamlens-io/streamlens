@@ -3,7 +3,8 @@
 //! Everything renders through one instanced pipeline; see `overlay.wgsl` for
 //! the segment encoding.
 
-use streamlens_types::{CodingUnit, FrameAnalysis, MotionVector, PredMode, Rect};
+use iced::Color;
+use streamlens_types::{Codec, CodingUnit, FrameAnalysis, MotionVector, PredMode, Rect, Sao};
 
 /// GPU instance: one oriented quad. Layout must match `overlay.wgsl`.
 #[repr(C)]
@@ -57,7 +58,11 @@ pub enum Overlay {
     Sizes,
     Qp,
     Types,
+    /// Sample adaptive offset of the CTUs (H.265).
+    Sao,
     Partitions,
+    /// The edges where the deblocking filter runs.
+    Deblocking,
     MotionVectors,
     Slices,
     /// Per-block values (QP, or bits with [`Overlay::Sizes`]) as text,
@@ -66,22 +71,37 @@ pub enum Overlay {
 }
 
 impl Overlay {
-    pub const ALL: [Overlay; 7] = [
+    pub const ALL: [Overlay; 9] = [
         Overlay::Sizes,
         Overlay::Qp,
         Overlay::Types,
+        Overlay::Sao,
         Overlay::Partitions,
+        Overlay::Deblocking,
         Overlay::MotionVectors,
         Overlay::Slices,
         Overlay::Values,
     ];
+
+    /// What the colors mean, for the overlays that need it.
+    pub fn legend(self, codec: Codec) -> &'static [(&'static str, Color)] {
+        match (self, codec) {
+            (Overlay::Deblocking, Codec::H264) => &STRENGTHS,
+            (Overlay::Deblocking, Codec::H265) => &STRENGTHS[..2],
+            (Overlay::Sao, Codec::H264) => &[("no SAO in H.264", crate::theme::DIM)],
+            (Overlay::Sao, Codec::H265) => &SAO_KINDS,
+            _ => &[],
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Overlay::Sizes => "Sizes",
             Overlay::Qp => "QP",
             Overlay::Types => "Types",
+            Overlay::Sao => "SAO",
             Overlay::Partitions => "Partitions",
+            Overlay::Deblocking => "Deblock",
             Overlay::MotionVectors => "MV",
             Overlay::Slices => "Slices",
             Overlay::Values => "Values",
@@ -128,6 +148,18 @@ const MV_L1_COLOR: [f32; 4] = [0.95, 0.25, 0.2, 1.0];
 const LOCK_COLOR: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 const VALUE_COLOR: [f32; 4] = [1.0, 0.95, 0.2, 1.0];
 
+const STRENGTHS: [(&str, Color); 4] = [
+    ("bS 1", Color::from_rgb(0.30, 0.65, 1.0)),
+    ("bS 2", Color::from_rgb(0.30, 0.95, 0.45)),
+    ("bS 3", Color::from_rgb(1.0, 0.85, 0.20)),
+    ("bS 4", Color::from_rgb(1.0, 0.30, 0.25)),
+];
+const SAO_KINDS: [(&str, Color); 3] = [
+    ("SAO edge", Color::from_rgb(0.10, 0.80, 0.75)),
+    ("SAO band", Color::from_rgb(1.0, 0.60, 0.15)),
+    ("SAO chroma only", Color::from_rgb(0.75, 0.45, 1.0)),
+];
+
 /// Opacity of the fills.
 const OPACITY: f32 = 0.65;
 /// Stroke width baseline in image pixels; the shader scales it by 1/zoom so
@@ -155,7 +187,9 @@ pub fn build_segments(
                 let fill = |cu: &CodingUnit| Segment::fill(cu.rect, type_color(analysis, cu));
                 out.extend(analysis.cus.iter().map(fill));
             }
+            Overlay::Sao => sao(analysis, out),
             Overlay::Partitions => partitions(analysis, out),
+            Overlay::Deblocking => deblocking(analysis, out),
             Overlay::MotionVectors => motion_vectors(analysis, out),
             Overlay::Slices => slices(analysis, out),
             Overlay::Values => values(analysis, settings.is_on(Overlay::Sizes), glyphs),
@@ -175,6 +209,42 @@ fn sizes(analysis: &FrameAnalysis, out: &mut Vec<Segment>) {
         };
         Segment::fill(rect, [t, t, t, OPACITY * 1.2])
     }));
+}
+
+fn sao(analysis: &FrameAnalysis, out: &mut Vec<Segment>) {
+    let filter = analysis.loop_filter.iter().flat_map(|f| &f.sao);
+    for (sb, sao) in analysis.superblocks.iter().zip(filter) {
+        if let Some((_, color)) = sao_kind(sao) {
+            out.push(Segment::fill(sb.rect, with_alpha(color, OPACITY * 0.55)));
+        }
+    }
+}
+
+/// What a CTU does, luma first: chroma counts when luma is off.
+fn sao_kind(sao: &[Sao; 3]) -> Option<(&'static str, Color)> {
+    match (sao[0], sao[1] != Sao::Off || sao[2] != Sao::Off) {
+        (Sao::Edge { .. }, _) => Some(SAO_KINDS[0]),
+        (Sao::Band { .. }, _) => Some(SAO_KINDS[1]),
+        (Sao::Off, true) => Some(SAO_KINDS[2]),
+        (Sao::Off, false) => None,
+    }
+}
+
+fn deblocking(analysis: &FrameAnalysis, out: &mut Vec<Segment>) {
+    out.extend(analysis.deblocked_edges().map(|e| {
+        let (x, y, len) = (e.x as f32, e.y as f32, e.len as f32);
+        let (x1, y1) = if e.vertical {
+            (x, y + len)
+        } else {
+            (x + len, y)
+        };
+        let (_, color) = STRENGTHS[(e.strength as usize - 1).min(3)];
+        Segment::line(x, y, x1, y1, STROKE * 1.5, with_alpha(color, 1.0))
+    }));
+}
+
+fn with_alpha(color: Color, a: f32) -> [f32; 4] {
+    [color.r, color.g, color.b, a]
 }
 
 fn partitions(analysis: &FrameAnalysis, out: &mut Vec<Segment>) {

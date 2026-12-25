@@ -188,8 +188,8 @@ Rendering: three custom wgpu pipelines inside iced `shader` widgets —
   fragment shader (BT.601/709/2020, 8/10-bit), zoom/pan owned by the app
   (Fit or Manual, pan clamped so the image can't leave the viewport).
 - `overlay.wgsl` — every overlay primitive is an instanced "segment" (a
-  quad oriented p0→p1 with thickness): fills, grid lines and MV arrows in
-  one pipeline. Segments are zoom-independent (stroke width scales in the
+  quad oriented p0→p1 with thickness): fills, grid lines, deblocked edges
+  and MV arrows in one pipeline. Segments are zoom-independent (stroke width scales in the
   shader) and cached per frame in the app — rebuilt on frame/overlay
   changes, not per redraw.
 - `glyphs.wgsl` — instanced 5x7 digit sprites for on-video block values
