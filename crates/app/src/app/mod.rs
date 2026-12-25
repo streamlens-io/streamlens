@@ -18,7 +18,7 @@ use crate::panels::{self, DockTab, Tab};
 use crate::settings::Settings;
 use crate::widgets::barchart::{self, ChartOrder};
 use crate::widgets::frame_view::{self, ChannelMode, ColorMatrix, Zoom};
-use crate::widgets::overlays::{Glyph, OverlaySettings, Segment};
+use crate::widgets::overlays::{Glyph, Overlay, OverlaySettings, Segment};
 use crate::widgets::overview;
 use crate::worker::{self, Command};
 
@@ -225,7 +225,7 @@ pub enum Message {
     MemorizeFrame,
     CycleChannel,
     CycleMatrix,
-    ToggleOverlay(Overlay, bool),
+    ToggleOverlay(Overlay),
     PaneResized(pane_grid::ResizeEvent),
     PaneDragged(pane_grid::DragEvent),
     SelectTab(Tab),
@@ -253,17 +253,6 @@ pub enum Message {
     Goto,
     /// Index again from this timestamp (ns), which becomes frame 0.
     StartAt(i64),
-}
-
-#[derive(Debug, Clone, Copy)]
-pub enum Overlay {
-    Partitions,
-    MotionVectors,
-    Types,
-    QpHeatmap,
-    Sizes,
-    SliceBoundaries,
-    Values,
 }
 
 impl From<barchart::Interaction> for Message {
@@ -557,24 +546,20 @@ fn dock_from_env() -> Option<DockTab> {
     }
 }
 
-/// Debug/testing hook: STREAMLENS_OVERLAYS=partitions,mv,types,qp,slices
+/// Debug/testing hook: STREAMLENS_OVERLAYS=partitions,mv,types,qp,sizes,...
+/// (the labels in lower case)
 fn overlays_from_env() -> OverlaySettings {
-    let mut o = OverlaySettings::default();
-    if let Ok(v) = std::env::var("STREAMLENS_OVERLAYS") {
-        for name in v.split(',') {
-            match name.trim() {
-                "partitions" => o.partitions = true,
-                "mv" => o.motion_vectors = true,
-                "types" => o.types = true,
-                "qp" => o.qp_heatmap = true,
-                "sizes" => o.sizes = true,
-                "slices" => o.slice_boundaries = true,
-                "values" => o.values = true,
-                _ => {}
-            }
+    let names = std::env::var("STREAMLENS_OVERLAYS").unwrap_or_default();
+    let mut settings = OverlaySettings::default();
+    for overlay in Overlay::ALL {
+        if names
+            .split(',')
+            .any(|n| n.eq_ignore_ascii_case(overlay.label()))
+        {
+            settings.toggle(overlay);
         }
     }
-    o
+    settings
 }
 
 pub(crate) fn frame_type_name(t: FrameType) -> &'static str {

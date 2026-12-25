@@ -50,35 +50,56 @@ impl Segment {
     }
 }
 
-/// Which overlays are visible and how they look. All members correspond to
-/// the overlay toolbar.
-#[derive(Debug, Clone)]
-pub struct OverlaySettings {
-    pub partitions: bool,
-    pub motion_vectors: bool,
-    pub types: bool,
-    pub qp_heatmap: bool,
+/// Something that can be drawn over the video. Later ones lie on top.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overlay {
     /// Bit-allocation heat: white = most coded bits, black = least.
-    pub sizes: bool,
-    pub slice_boundaries: bool,
-    /// Render per-block values (QP or bits) as text on the video, visible
-    /// when zoomed in.
-    pub values: bool,
-    pub opacity: f32,
+    Sizes,
+    Qp,
+    Types,
+    Partitions,
+    MotionVectors,
+    Slices,
+    /// Per-block values (QP, or bits with [`Overlay::Sizes`]) as text,
+    /// visible when zoomed in.
+    Values,
 }
 
-impl Default for OverlaySettings {
-    fn default() -> Self {
-        Self {
-            partitions: false,
-            motion_vectors: false,
-            types: false,
-            qp_heatmap: false,
-            sizes: false,
-            slice_boundaries: false,
-            values: false,
-            opacity: 0.65,
+impl Overlay {
+    pub const ALL: [Overlay; 7] = [
+        Overlay::Sizes,
+        Overlay::Qp,
+        Overlay::Types,
+        Overlay::Partitions,
+        Overlay::MotionVectors,
+        Overlay::Slices,
+        Overlay::Values,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Overlay::Sizes => "Sizes",
+            Overlay::Qp => "QP",
+            Overlay::Types => "Types",
+            Overlay::Partitions => "Partitions",
+            Overlay::MotionVectors => "MV",
+            Overlay::Slices => "Slices",
+            Overlay::Values => "Values",
         }
+    }
+}
+
+/// The overlays that are on.
+#[derive(Debug, Clone, Default)]
+pub struct OverlaySettings([bool; Overlay::ALL.len()]);
+
+impl OverlaySettings {
+    pub fn is_on(&self, overlay: Overlay) -> bool {
+        self.0[overlay as usize]
+    }
+
+    pub fn toggle(&mut self, overlay: Overlay) {
+        self.0[overlay as usize] ^= true;
     }
 }
 
@@ -107,97 +128,99 @@ const MV_L1_COLOR: [f32; 4] = [0.95, 0.25, 0.2, 1.0];
 const LOCK_COLOR: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 const VALUE_COLOR: [f32; 4] = [1.0, 0.95, 0.2, 1.0];
 
+/// Opacity of the fills.
+const OPACITY: f32 = 0.65;
+/// Stroke width baseline in image pixels; the shader scales it by 1/zoom so
+/// strokes stay ~1px on screen. Segments are therefore zoom-independent and
+/// cacheable per frame.
+const STROKE: f32 = 1.0;
+
 pub fn build_segments(
     analysis: &FrameAnalysis,
     settings: &OverlaySettings,
     out: &mut Vec<Segment>,
     glyphs: &mut Vec<Glyph>,
 ) {
-    // Stroke width baseline in image pixels; the shader scales it by 1/zoom
-    // so strokes stay ~1px on screen. Segments are therefore
-    // zoom-independent and cacheable per frame.
-    let w = 1.0;
-    let a = settings.opacity;
-
-    // Per-frame bit range for the Sizes heat (white = most bits).
-    let (bits_min, bits_max) = if settings.sizes {
-        analysis
-            .cus
-            .iter()
-            .filter_map(|cu| cu.bits.map(|b| b.total))
-            .fold((u32::MAX, 0u32), |(lo, hi), b| (lo.min(b), hi.max(b)))
-    } else {
-        (0, 0)
-    };
-
-    for cu in &analysis.cus {
-        if settings.sizes {
-            if let Some(bits) = cu.bits {
-                let t = if bits_max > bits_min {
-                    (bits.total - bits_min) as f32 / (bits_max - bits_min) as f32
-                } else {
-                    0.5
-                };
-                out.push(Segment::fill(cu.rect, [t, t, t, (a * 1.2).min(0.95)]));
+    for overlay in Overlay::ALL {
+        if !settings.is_on(overlay) {
+            continue;
+        }
+        match overlay {
+            Overlay::Sizes => sizes(analysis, out),
+            Overlay::Qp => {
+                let fill = |cu: &CodingUnit| Segment::fill(cu.rect, qp_color(cu.qp));
+                out.extend(analysis.cus.iter().map(fill));
             }
-        }
-        if settings.qp_heatmap {
-            out.push(Segment::fill(cu.rect, qp_color(cu.qp, a)));
-        }
-        if settings.types {
-            out.push(Segment::fill(cu.rect, type_color(analysis, cu, a)));
-        }
-        if settings.partitions {
-            for tu in analysis.tus_of(cu) {
-                Segment::outline(tu.rect, w * 0.7, TU_COLOR, out);
+            Overlay::Types => {
+                let fill = |cu: &CodingUnit| Segment::fill(cu.rect, type_color(analysis, cu));
+                out.extend(analysis.cus.iter().map(fill));
             }
-            for pu in analysis.pus_of(cu) {
-                Segment::outline(pu.rect, w * 0.85, PU_COLOR, out);
-            }
-            Segment::outline(cu.rect, w, CU_COLOR, out);
-        }
-        if settings.motion_vectors {
-            for pu in analysis.pus_of(cu) {
-                let Some(inter) = &pu.inter else { continue };
-                let cx = pu.rect.x as f32 + pu.rect.w as f32 / 2.0;
-                let cy = pu.rect.y as f32 + pu.rect.h as f32 / 2.0;
-                for (list, color) in [(0, MV_L0_COLOR), (1, MV_L1_COLOR)] {
-                    if let Some(mv) = inter.mv[list] {
-                        push_arrow(cx, cy, mv, w, color, out);
-                    }
-                }
-            }
-        }
-        if settings.values {
-            // Bits when Sizes is on, otherwise QP — the values follow
-            // whichever heat overlay is active.
-            let value: i64 = if settings.sizes {
-                match cu.bits {
-                    Some(b) => b.total as i64,
-                    None => continue,
-                }
-            } else {
-                cu.qp as i64
-            };
-            push_value_glyphs(value, cu.rect, glyphs);
+            Overlay::Partitions => partitions(analysis, out),
+            Overlay::MotionVectors => motion_vectors(analysis, out),
+            Overlay::Slices => slices(analysis, out),
+            Overlay::Values => values(analysis, settings.is_on(Overlay::Sizes), glyphs),
         }
     }
+}
 
-    if settings.slice_boundaries {
-        let mut prev_slice = None;
-        for sb in &analysis.superblocks {
-            if prev_slice.is_some_and(|s| s != sb.slice_index) {
-                // Vertical edge at the superblock start marks the boundary.
-                out.push(Segment::line(
-                    sb.rect.x as f32,
-                    sb.rect.y as f32,
-                    sb.rect.x as f32,
-                    (sb.rect.y + sb.rect.h) as f32,
-                    w * 1.5,
-                    SLICE_COLOR,
-                ));
+fn sizes(analysis: &FrameAnalysis, out: &mut Vec<Segment>) {
+    let bits = |cu: &CodingUnit| Some((cu.rect, cu.bits?.total));
+    let blocks = || analysis.cus.iter().filter_map(bits);
+    let (min, max) = blocks().fold((u32::MAX, 0), |(lo, hi), (_, b)| (lo.min(b), hi.max(b)));
+    out.extend(blocks().map(|(rect, bits)| {
+        let t = if max > min {
+            (bits - min) as f32 / (max - min) as f32
+        } else {
+            0.5
+        };
+        Segment::fill(rect, [t, t, t, OPACITY * 1.2])
+    }));
+}
+
+fn partitions(analysis: &FrameAnalysis, out: &mut Vec<Segment>) {
+    for cu in &analysis.cus {
+        for tu in analysis.tus_of(cu) {
+            Segment::outline(tu.rect, STROKE * 0.7, TU_COLOR, out);
+        }
+        for pu in analysis.pus_of(cu) {
+            Segment::outline(pu.rect, STROKE * 0.85, PU_COLOR, out);
+        }
+        Segment::outline(cu.rect, STROKE, CU_COLOR, out);
+    }
+}
+
+fn motion_vectors(analysis: &FrameAnalysis, out: &mut Vec<Segment>) {
+    for pu in &analysis.pus {
+        let Some(inter) = &pu.inter else { continue };
+        let cx = pu.rect.x as f32 + pu.rect.w as f32 / 2.0;
+        let cy = pu.rect.y as f32 + pu.rect.h as f32 / 2.0;
+        for (list, color) in [(0, MV_L0_COLOR), (1, MV_L1_COLOR)] {
+            if let Some(mv) = inter.mv[list] {
+                push_arrow(cx, cy, mv, STROKE, color, out);
             }
-            prev_slice = Some(sb.slice_index);
+        }
+    }
+}
+
+fn slices(analysis: &FrameAnalysis, out: &mut Vec<Segment>) {
+    for pair in analysis.superblocks.windows(2) {
+        if pair[0].slice_index != pair[1].slice_index {
+            // Vertical edge at the superblock start marks the boundary.
+            let Rect { x, y, h, .. } = pair[1].rect;
+            let (x, top, bottom) = (x as f32, y as f32, (y + h) as f32);
+            out.push(Segment::line(x, top, x, bottom, STROKE * 1.5, SLICE_COLOR));
+        }
+    }
+}
+
+fn values(analysis: &FrameAnalysis, bits: bool, out: &mut Vec<Glyph>) {
+    for cu in &analysis.cus {
+        let value = match bits {
+            true => cu.bits.map(|b| b.total as i64),
+            false => Some(cu.qp as i64),
+        };
+        if let Some(value) = value {
+            push_value_glyphs(value, cu.rect, out);
         }
     }
 }
@@ -241,15 +264,15 @@ fn rotate(x: f32, y: f32, angle: f32) -> (f32, f32) {
 }
 
 /// QP → blue(low)–red(high) heat color, H.264/H.265 range 0..51.
-fn qp_color(qp: i8, alpha: f32) -> [f32; 4] {
+fn qp_color(qp: i8) -> [f32; 4] {
     let t = (qp.max(0) as f32 / 51.0).clamp(0.0, 1.0);
-    [t, 0.15, 1.0 - t, alpha * 0.6]
+    [t, 0.15, 1.0 - t, OPACITY * 0.6]
 }
 
 /// Types palette: intra red, inter one-direction blue, inter
 /// bi-direction green, direct cyan, skip dimmed gray.
-fn type_color(analysis: &FrameAnalysis, cu: &CodingUnit, alpha: f32) -> [f32; 4] {
-    let a = alpha * 0.55;
+fn type_color(analysis: &FrameAnalysis, cu: &CodingUnit) -> [f32; 4] {
+    let a = OPACITY * 0.55;
     match cu.pred {
         PredMode::Intra => [0.9, 0.2, 0.2, a],
         PredMode::Pcm => [0.95, 0.85, 0.2, a],

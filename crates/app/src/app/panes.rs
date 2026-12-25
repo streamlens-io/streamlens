@@ -6,6 +6,7 @@ use iced::{Element, Fill};
 use crate::panels::{self, DockTab, Tab};
 use crate::theme;
 use crate::widgets::frame_view::{self, ColorMatrix, FrameView, Zoom};
+use crate::widgets::overlays::Overlay;
 
 use super::{App, DiffMode, Message, Stage};
 
@@ -76,6 +77,21 @@ impl App {
             Message::MemorizeFrame,
         ));
 
+        let mut overlay_chips = row![text("OVERLAYS").size(10).color(theme::DIM)]
+            .spacing(2)
+            .padding([2, 8])
+            .align_y(iced::Alignment::Center);
+        for overlay in Overlay::ALL {
+            let label = match overlay {
+                Overlay::Values if self.overlays.is_on(Overlay::Sizes) => "Values: bits",
+                Overlay::Values => "Values: QP",
+                _ => overlay.label(),
+            };
+            let on = self.overlays.is_on(overlay);
+            overlay_chips =
+                overlay_chips.push(theme::chip(label, on, Message::ToggleOverlay(overlay)));
+        }
+
         let (matrix, full_range) = self.image_colors();
         let view = shader(FrameView {
             frame: self.frame.as_ref(),
@@ -111,7 +127,7 @@ impl App {
             }
             None => container(text("").size(11)).padding([2, 8]).into(),
         };
-        column![stage_tabs.wrap(), view, caption].into()
+        column![stage_tabs.wrap(), overlay_chips.wrap(), view, caption].into()
     }
 
     /// Matrix and full range flag of the displayed image. The heat ramp has
