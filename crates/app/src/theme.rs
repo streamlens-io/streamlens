@@ -126,7 +126,7 @@ pub fn flat_button(theme: &Theme, status: button::Status) -> button::Style {
     flat_style(theme, status, false)
 }
 
-fn flat_style(theme: &Theme, status: button::Status, active: bool) -> button::Style {
+pub fn flat_style(theme: &Theme, status: button::Status, active: bool) -> button::Style {
     let palette = theme.extended_palette();
     let hovered = matches!(status, button::Status::Hovered);
     button::Style {

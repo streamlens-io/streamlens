@@ -305,11 +305,21 @@ impl App {
                 Task::none()
             }
             Message::Headers(message) => {
+                let is_field = matches!(message, panels::headers::Message::Select(_));
                 self.headers.update(message);
-                Task::none()
+                if !is_field {
+                    return Task::none();
+                }
+                self.bytes.show_field(&self.headers);
+                panels::scroll_to_row(panels::bytes::LIST, panels::bytes::SHOWN)
+            }
+            Message::Bytes(message) => {
+                self.bytes.update(message, &mut self.headers);
+                panels::scroll_to_row(panels::headers::LIST, panels::headers::SELECTED)
             }
             Message::ToggleDock(tab) => {
                 self.toggle_dock(tab);
+                self.request_panel_data();
                 Task::none()
             }
             Message::Problems(panels::problems::Message::Next(group)) => {
@@ -553,7 +563,8 @@ impl App {
             }
             worker::Event::Headers(idx, h) => {
                 if idx == self.current {
-                    self.headers.nals = Some((idx, h));
+                    self.headers.load(idx, h);
+                    self.bytes.show_start();
                 }
             }
             worker::Event::PlayEnded => {
@@ -616,6 +627,7 @@ impl App {
         self.hovered_pixel = None;
         self.locked_pixel = None;
         self.headers.reset();
+        self.bytes.reset();
         self.problems.reset();
         self.memory = None;
         self.stage_image = None;
@@ -661,7 +673,6 @@ impl App {
         };
         let clamped = decode_index.min(index.frames.len() as u32 - 1);
         self.current = clamped;
-        self.headers.nals = None;
         self.request_frame(clamped);
         self.request_panel_data();
         Task::none()
@@ -750,16 +761,15 @@ impl App {
         self.stage_image = result.map(Arc::new);
     }
 
-    /// Fetch data the visible side panel needs for the current frame.
+    /// Fetch data the visible panels need for the current frame.
     fn request_panel_data(&self) {
         let (Some(tx), Some(_)) = (&self.worker, &self.index) else {
             return;
         };
-        match self.tab {
-            Tab::Headers if !self.headers.is_loaded(self.current) => {
-                let _ = tx.send(Command::Headers(self.current));
-            }
-            _ => {}
+        let is_open = self.panes.iter().any(|(_, p)| *p == Pane::Dock);
+        let bytes = is_open && self.dock == DockTab::Bytes;
+        if (self.tab == Tab::Headers || bytes) && !self.headers.is_loaded(self.current) {
+            let _ = tx.send(Command::Headers(self.current));
         }
     }
 }
@@ -804,7 +814,7 @@ mod tests {
         };
         let (mut app, rx) = app();
         app.tab = Tab::Headers;
-        app.headers.nals = Some((0, Arc::new(Vec::new())));
+        app.headers.load(0, Arc::default());
         app.playback = Playback::Playing;
         app.current = 5;
         app.pause();
@@ -814,6 +824,43 @@ mod tests {
         app.current = 74;
         let _ = app.on_worker(worker::Event::PlayEnded);
         assert_eq!(requested(&rx), [74]);
+    }
+
+    #[test]
+    fn bytes_and_headers_mark_the_same_field() {
+        use panels::{bytes, headers};
+        let (mut app, rx) = app();
+        let _ = app.update(Message::ToggleDock(DockTab::Bytes));
+        assert!(matches!(rx.try_recv(), Ok(Command::Headers(0))));
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/h264_prog.mp4");
+        let mut session =
+            streamlens_core::Session::open(std::path::Path::new(path), |_| {}).unwrap();
+        let au = Arc::new(session.headers(0).unwrap());
+        let _ = app.on_worker(worker::Event::Headers(0, au.clone()));
+        let name = |app: &App| {
+            let (nal, path) = app.headers.selected()?;
+            Some((nal, au.nals[nal].field(path)?.name.clone()))
+        };
+
+        // Byte 13 of the SPS is an emulation prevention byte in the middle
+        // of num_units_in_tick.
+        for (byte, field) in [(12, true), (13, false), (14, true)] {
+            let _ = app.update(Message::Bytes(bytes::Message::Byte(byte)));
+            let field = field.then(|| (0, "num_units_in_tick".to_string()));
+            assert_eq!(name(&app), field, "byte {byte}");
+        }
+
+        // A field of the slice: the panel goes to that NAL and marks it.
+        let slice = au.nals.iter().position(|n| n.is_vcl).unwrap();
+        let path = [vec![slice], au.nals[slice].field_at(3).unwrap()].concat();
+        let _ = app.update(Message::Headers(headers::Message::Select(path.clone())));
+        let marked = name(&app);
+        assert!(marked.is_some());
+        let _ = app.update(Message::Bytes(bytes::Message::Byte(3)));
+        assert_eq!(name(&app), marked);
+
+        let _ = app.update(Message::Bytes(bytes::Message::Nal(0)));
+        assert_eq!(name(&app), None);
     }
 
     #[test]

@@ -143,6 +143,7 @@ pub struct App {
     panes: pane_grid::State<Pane>,
     dock: DockTab,
     problems: panels::problems::State,
+    bytes: panels::bytes::State,
     error: Option<String>,
 
     // Sweep state
@@ -233,6 +234,7 @@ pub enum Message {
     /// Opens the dock on this tab, or closes it when it shows the tab.
     ToggleDock(DockTab),
     Problems(panels::problems::Message),
+    Bytes(panels::bytes::Message),
     DismissError,
     TogglePsnr(bool),
     OpenRefDialog,
@@ -330,6 +332,7 @@ impl App {
             panes,
             dock: DockTab::default(),
             problems: panels::problems::State::default(),
+            bytes: panels::bytes::State::default(),
             error: None,
             sweep: Vec::new(),
             sweep_done: 0,
@@ -537,11 +540,12 @@ fn tab_from_env() -> Tab {
     }
 }
 
-/// Debug/testing hook: STREAMLENS_DOCK=errors|dpb
+/// Debug/testing hook: STREAMLENS_DOCK=errors|dpb|bytes
 fn dock_from_env() -> Option<DockTab> {
     match std::env::var("STREAMLENS_DOCK").as_deref() {
         Ok("errors") => Some(DockTab::Errors),
         Ok("dpb") => Some(DockTab::Dpb),
+        Ok("bytes") => Some(DockTab::Bytes),
         _ => None,
     }
 }

@@ -411,6 +411,7 @@ impl App {
                 row![
                     dock_tab(problems, DockTab::Errors),
                     dock_tab(DockTab::Dpb.label().into(), DockTab::Dpb),
+                    dock_tab(DockTab::Bytes.label().into(), DockTab::Bytes),
                 ]
                 .spacing(2),
                 text(left).size(11).font(iced::Font::MONOSPACE),

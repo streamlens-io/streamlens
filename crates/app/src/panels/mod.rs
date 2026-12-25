@@ -1,14 +1,18 @@
 //! The panels: one module each, with the view and, where a panel has any,
 //! its own state and messages.
 
+use iced::advanced::widget::operation::{self, Outcome};
+use iced::advanced::widget::{operate, Id, Operation};
+use iced::widget::scrollable::AbsoluteOffset;
 use iced::widget::{button, container, row, text};
-use iced::Element;
+use iced::{Element, Rectangle, Task, Vector};
 use streamlens_types::PredMode;
 
 use crate::app::Message;
 use crate::theme;
 
 pub mod block;
+pub mod bytes;
 pub mod dpb;
 pub mod headers;
 pub mod info;
@@ -59,6 +63,7 @@ pub enum DockTab {
     #[default]
     Errors,
     Dpb,
+    Bytes,
 }
 
 impl DockTab {
@@ -66,8 +71,69 @@ impl DockTab {
         match self {
             DockTab::Errors => "Errors",
             DockTab::Dpb => "DPB",
+            DockTab::Bytes => "Bytes",
         }
     }
+}
+
+/// Scrolls `list`, if needed, so that the container `row` in it is visible.
+pub fn scroll_to_row(list: Id, row: Id) -> Task<Message> {
+    struct ScrollToRow {
+        list: Id,
+        row: Id,
+        /// Bounds of the list, top of its content, scroll position.
+        view: (Rectangle, f32, f32),
+        found: Option<Rectangle>,
+    }
+
+    impl Operation<Message> for ScrollToRow {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Message>)) {
+            operate(self);
+        }
+
+        fn scrollable(
+            &mut self,
+            id: Option<&Id>,
+            bounds: Rectangle,
+            content: Rectangle,
+            translation: Vector,
+            _state: &mut dyn operation::Scrollable,
+        ) {
+            if id == Some(&self.list) {
+                self.view = (bounds, content.y, translation.y);
+            }
+        }
+
+        fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+            if id == Some(&self.row) {
+                self.found = Some(bounds);
+            }
+        }
+
+        fn finish(&self) -> Outcome<Message> {
+            let Some(row) = self.found else {
+                return Outcome::None;
+            };
+            let (view, top, scroll) = self.view;
+            let y = row.y - top;
+            if y >= scroll && y + row.height <= scroll + view.height {
+                return Outcome::None;
+            }
+            let offset = AbsoluteOffset {
+                x: None,
+                y: Some((y - view.height / 3.0).max(0.0)),
+            };
+            let list = self.list.clone();
+            Outcome::Chain(Box::new(operation::scrollable::scroll_to(list, offset)))
+        }
+    }
+
+    operate(ScrollToRow {
+        list,
+        row,
+        view: Default::default(),
+        found: None,
+    })
 }
 
 fn nav_row(label: String, target: u32) -> Element<'static, Message> {
