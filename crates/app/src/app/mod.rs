@@ -4,7 +4,6 @@
 //! then draggable panes — stream panel | video | block panel — and a status
 //! bar at the bottom.
 
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
@@ -15,7 +14,7 @@ use iced::{Element, Fill, Subscription, Task, Theme};
 use streamlens_core::{DecodedFrame, Source, StreamIndex, SweepFrame};
 use streamlens_types::FrameType;
 
-use crate::panels::Tab;
+use crate::panels::{self, Tab};
 use crate::settings::Settings;
 use crate::widgets::barchart::{self, ChartOrder};
 use crate::widgets::frame_view::{self, ChannelMode, ColorMatrix, Zoom};
@@ -139,10 +138,7 @@ pub struct App {
     glyphs: Arc<Vec<Glyph>>,
 
     tab: Tab,
-    /// Headers of the current frame (None while loading).
-    headers: Option<(u32, Arc<Vec<streamlens_core::RecordedNal>>)>,
-    header_expanded: HashSet<Vec<usize>>,
-    header_filter: String,
+    headers: panels::headers::State,
 
     panes: pane_grid::State<Pane>,
     error: Option<String>,
@@ -228,8 +224,7 @@ pub enum Message {
     PaneResized(pane_grid::ResizeEvent),
     PaneDragged(pane_grid::DragEvent),
     SelectTab(Tab),
-    ToggleHeaderNode(Vec<usize>),
-    HeaderFilter(String),
+    Headers(panels::headers::Message),
     DismissError,
     TogglePsnr(bool),
     OpenRefDialog,
@@ -334,9 +329,7 @@ impl App {
             segments: Arc::new(Vec::new()),
             glyphs: Arc::new(Vec::new()),
             tab: tab_from_env(),
-            headers: None,
-            header_expanded: HashSet::new(),
-            header_filter: String::new(),
+            headers: panels::headers::State::default(),
             panes,
             error: None,
             sweep: Vec::new(),
@@ -555,7 +548,7 @@ fn overlays_from_env() -> OverlaySettings {
     o
 }
 
-pub(super) fn frame_type_name(t: FrameType) -> &'static str {
+pub(crate) fn frame_type_name(t: FrameType) -> &'static str {
     match t {
         FrameType::I => "I",
         FrameType::P => "P",

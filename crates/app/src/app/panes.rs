@@ -7,25 +7,20 @@ use crate::panels::{self, Tab};
 use crate::theme;
 use crate::widgets::frame_view::{self, ColorMatrix, FrameView, Zoom};
 
-use super::{frame_type_name, App, DiffMode, Message, Stage};
+use super::{App, DiffMode, Message, Stage};
 
 impl App {
     pub(super) fn side_pane(&self) -> Element<'_, Message> {
         let bar = panels::tab_bar(self.tab);
         let body: Element<'_, Message> = match (&self.index, self.tab) {
             (None, _) => container(text("no stream").size(13)).padding(10).into(),
-            (Some(_), Tab::Info) => self.info_pane(),
-            (Some(index), Tab::Stream) => panels::stream_view(index, self.current),
-            (Some(_), Tab::Headers) => panels::headers_view(
-                self.headers
-                    .as_ref()
-                    .filter(|(i, _)| *i == self.current)
-                    .map(|(_, h)| h),
-                &self.header_expanded,
-                &self.header_filter,
-            ),
+            (Some(index), Tab::Info) => panels::info::view(index, self.current),
+            (Some(index), Tab::Stream) => panels::stream::view(index, self.current),
+            (Some(_), Tab::Headers) => {
+                panels::headers::view(&self.headers, self.current).map(Message::Headers)
+            }
             (Some(index), Tab::Stats) => {
-                panels::stats_view(index, self.frame.as_ref().map(|f| &*f.analysis))
+                panels::stats::view(index, self.frame.as_ref().map(|f| &*f.analysis))
             }
         };
         column![bar, body].into()
@@ -122,7 +117,7 @@ impl App {
         let analysis = self.frame.as_ref().map(|f| &*f.analysis);
         column![
             self.block_magnifier(pixel),
-            panels::block_view(analysis, pixel)
+            panels::block::view(analysis, pixel)
         ]
         .into()
     }
@@ -182,84 +177,5 @@ impl App {
         let unit = if a.superblock_size == 16 { "MB" } else { "CTU" };
         let s = a.superblock_size.max(1);
         Some((unit, (a.crop_x + x as u32) / s, (a.crop_y + y as u32) / s))
-    }
-
-    fn info_pane(&self) -> Element<'_, Message> {
-        let Some(index) = &self.index else {
-            return container(text("no stream").size(13)).padding(10).into();
-        };
-        let info = &index.info;
-        let f = &index.frames[self.current as usize];
-
-        let col = column![
-            theme::section("Stream"),
-            theme::kv("Codec", format!("{:?}", info.codec)),
-            theme::kv(
-                "Profile",
-                if info.profile.is_empty() {
-                    "—".into()
-                } else {
-                    format!("{} @ L{}", info.profile, info.level)
-                }
-            ),
-            theme::kv("Resolution", format!("{}×{}", info.width, info.height)),
-            theme::kv(
-                "Bit depth",
-                if info.bit_depth == 0 {
-                    "—".into()
-                } else {
-                    format!("{} ({})", info.bit_depth, info.chroma_format)
-                }
-            ),
-            theme::kv(
-                "Frame rate",
-                info.frame_rate
-                    .map(|(n, d)| format!("{:.3} fps", n as f64 / d as f64))
-                    .unwrap_or_else(|| "—".into()),
-            ),
-            theme::kv("Frames", index.frames.len().to_string()),
-            text("").size(6),
-            row![
-                theme::section("Frame"),
-                theme::badge(
-                    frame_type_name(f.frame_type).into(),
-                    theme::frame_type_color(f.frame_type)
-                )
-            ]
-            .spacing(8)
-            .align_y(iced::Alignment::Center),
-            theme::kv("Decode #", f.decode_index.to_string()),
-            theme::kv("Display #", f.display_index.to_string()),
-            theme::kv("POC", f.poc.to_string()),
-            theme::kv("Slice QP", f.slice_qp.to_string()),
-            theme::kv("Slices", f.slice_count.to_string()),
-            theme::kv("Size", format!("{} B", f.size_bytes)),
-            theme::kv("Offset", format!("{:#x}", f.file_offset)),
-            theme::kv(
-                "PTS",
-                f.pts
-                    .map(|t| format!("{:.3} s", t as f64 / 1e9))
-                    .unwrap_or_else(|| "—".into()),
-            ),
-            theme::kv("L0 refs", format_refs(&f.ref_frames[0])),
-            theme::kv("L1 refs", format_refs(&f.ref_frames[1])),
-        ]
-        .spacing(4);
-
-        container(iced::widget::scrollable(col.padding(12)))
-            .width(Fill)
-            .height(Fill)
-            .into()
-    }
-}
-
-fn format_refs(refs: &[u32]) -> String {
-    if refs.is_empty() {
-        "—".into()
-    } else {
-        refs.iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(", ")
     }
 }
