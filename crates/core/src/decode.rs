@@ -33,6 +33,39 @@ pub struct DecodedFrame {
     pub analysis: Arc<FrameAnalysis>,
 }
 
+impl DecodedFrame {
+    /// Memory of the samples and of the analysis.
+    pub fn bytes(&self) -> usize {
+        let samples = |image: &PlanarImage| image.planes.iter().map(Vec::len).sum::<usize>();
+        let a = &*self.analysis;
+        let blocks = size_of_val(&a.superblocks[..])
+            + size_of_val(&a.cus[..])
+            + size_of_val(&a.pus[..])
+            + size_of_val(&a.tus[..]);
+        let stages = [&a.stages.predicted, &a.stages.unfiltered]
+            .into_iter()
+            .flatten()
+            .map(|i| samples(i))
+            .sum::<usize>();
+        let residual = a.stages.residual.iter().flat_map(|r| &r.planes);
+        let coefficients = a.coefficients.iter().flatten().map(|p| {
+            size_of_val(&p.row_starts[..])
+                + size_of_val(&p.columns[..])
+                + size_of_val(&p.values[..])
+        });
+        let loop_filter = a
+            .loop_filter
+            .iter()
+            .map(|f| f.edge_strengths.len() + size_of_val(&f.sao[..]));
+        samples(&self.image)
+            + blocks
+            + stages
+            + residual.map(|p| size_of_val(&p[..])).sum::<usize>()
+            + coefficients.sum::<usize>()
+            + loop_filter.sum::<usize>()
+    }
+}
+
 /// Decodes frames of an indexed stream on demand.
 pub struct DecodeService {
     index: IndexHandle,

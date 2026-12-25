@@ -179,13 +179,8 @@ impl Playback {
     /// without skipping, one cached frame would stall warm-ahead forever)
     /// and pictures that nothing can ever produce.
     fn next_warm_target(&mut self, session: &Session) -> Option<u32> {
-        // Warm only as far as the decoder's emissions still land inside
-        // the cache window (they run up to REORDER_AHEAD past the target);
-        // warming past it drops frames as soon as they are decoded.
-        let headroom = crate::decode::REORDER_AHEAD + 16;
-        let ahead = session.window().ahead.saturating_sub(headroom).max(4);
         let index = session.index();
-        let limit = (self.next_display + ahead).min(index.frames.len() as u32);
+        let limit = (self.next_display + session.warm_ahead()).min(index.frames.len() as u32);
         while self.warmed < limit {
             let decode_index = index.decode_for_display(self.warmed)?;
             if session.is_cached(decode_index)

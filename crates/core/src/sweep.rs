@@ -99,9 +99,6 @@ fn sweep_thread(
     cancel: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
 ) {
-    // The sweep only walks forward: keep no frames behind it.
-    session.set_window(crate::cache::CacheWindow::new(0, 0));
-
     let mut batch = SweepBatch::default();
     let mut decode_idx = 0u32;
     let send_full = |done, total, batch: &mut SweepBatch| {

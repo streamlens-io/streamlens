@@ -9,8 +9,7 @@ use std::sync::Arc;
 use iced::futures::channel::mpsc as iced_mpsc;
 use iced::futures::{SinkExt, Stream, StreamExt};
 use streamlens_core::{
-    CacheWindow, DecodedFrame, Playback, RecordedAu, Session, Source, Step, StreamIndex, Sweep,
-    SweepBatch,
+    DecodedFrame, Playback, RecordedAu, Session, Source, Step, StreamIndex, Sweep, SweepBatch,
 };
 use streamlens_types::Capture;
 
@@ -43,8 +42,8 @@ pub enum Command {
     Headers(u32),
     /// Set (or clear) the reference YUV path; restarts the sweep.
     SetReference(Option<PathBuf>),
-    /// Window of decoded frames kept around the playhead.
-    SetWindow(CacheWindow),
+    /// Memory limit of the decoded frames, in bytes.
+    SetMemoryLimit(usize),
 }
 
 /// Events from the worker to the UI.
@@ -108,7 +107,7 @@ struct Worker {
     sweep: Option<Sweep>,
     /// Reference YUV for the sweep's PSNR.
     ref_path: Option<PathBuf>,
-    window: CacheWindow,
+    memory_limit: usize,
 }
 
 impl Worker {
@@ -120,7 +119,7 @@ impl Worker {
             prefetch: None,
             sweep: None,
             ref_path: None,
-            window: CacheWindow::default(),
+            memory_limit: streamlens_core::DEFAULT_MEMORY_LIMIT,
         }
     }
 
@@ -242,10 +241,10 @@ impl Worker {
                 self.ref_path = ref_path;
                 self.restart_sweep();
             }
-            Command::SetWindow(window) => {
-                self.window = window;
+            Command::SetMemoryLimit(limit) => {
+                self.memory_limit = limit;
                 if let Some(s) = self.session.as_mut() {
-                    s.set_window(window);
+                    s.set_memory_limit(limit);
                 }
             }
         }
@@ -271,7 +270,7 @@ impl Worker {
         };
         match Session::open_progressive(&source, start_ns, progress, on_publish) {
             Ok(mut s) => {
-                s.set_window(self.window);
+                s.set_memory_limit(self.memory_limit);
                 self.session = Some(s);
                 self.restart_sweep();
             }

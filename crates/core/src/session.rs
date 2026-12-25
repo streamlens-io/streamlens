@@ -6,7 +6,7 @@ use streamlens_media::Source;
 use streamlens_syntax::analyzer::RecordedNal;
 use streamlens_types::Capture;
 
-use crate::cache::{CacheWindow, FrameCache};
+use crate::cache::{FrameCache, DEFAULT_MEMORY_LIMIT};
 use crate::decode::{DecodeService, DecodedFrame, Pumped};
 use crate::index::{IndexHandle, IndexProgress, StreamIndex};
 use crate::indexer::{self, Indexer, Indexing, SharedAnalyzer};
@@ -97,16 +97,20 @@ impl Session {
     }
 
     /// Another session on the same index (growing with it) and analyzer,
-    /// with its own decoder and frame cache.
+    /// with its own decoder. It is for requests in decode order: it keeps no
+    /// frames behind the requested one.
     pub fn share(&self) -> Self {
-        Self::new(self.index.clone(), self.analyzer.clone(), None)
+        Self {
+            cache: FrameCache::sequential(),
+            ..Self::new(self.index.clone(), self.analyzer.clone(), None)
+        }
     }
 
     fn new(index: IndexHandle, analyzer: SharedAnalyzer, indexing: Option<Indexing>) -> Self {
         Self {
             decode: DecodeService::new(index.clone()),
             index,
-            cache: FrameCache::new(CacheWindow::default()),
+            cache: FrameCache::new(DEFAULT_MEMORY_LIMIT),
             headers_reader: None,
             analyzer,
             _indexing: indexing,
@@ -220,12 +224,14 @@ impl Session {
         self.decode.is_missing(decode_index)
     }
 
-    /// The window of decoded frames kept around the playhead.
-    pub fn window(&self) -> CacheWindow {
-        self.cache.window()
+    /// How many frames playback decodes ahead.
+    pub(crate) fn warm_ahead(&self) -> u32 {
+        self.cache.warm_ahead()
     }
 
-    pub fn set_window(&mut self, window: CacheWindow) {
-        self.cache.set_window(window);
+    /// Limits the memory (bytes) of the decoded frames kept around the
+    /// playhead. What playback needs is kept in any case.
+    pub fn set_memory_limit(&mut self, limit: usize) {
+        self.cache.set_limit(limit);
     }
 }

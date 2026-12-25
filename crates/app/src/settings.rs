@@ -3,23 +3,19 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use streamlens_core::CacheWindow;
+use streamlens_core::DEFAULT_MEMORY_LIMIT;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Decoded frames kept after the playhead (decode order).
-    pub frames_ahead: u32,
-    /// Decoded frames kept before the playhead (decode order).
-    pub frames_behind: u32,
+    /// Memory for decoded frames.
+    pub frame_memory_gb: u32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        let w = CacheWindow::default();
         Self {
-            frames_ahead: w.ahead,
-            frames_behind: w.behind,
+            frame_memory_gb: (DEFAULT_MEMORY_LIMIT >> 30) as u32,
         }
     }
 }
@@ -59,8 +55,9 @@ impl Settings {
         }
     }
 
-    pub fn window(&self) -> CacheWindow {
-        CacheWindow::new(self.frames_ahead, self.frames_behind)
+    /// In bytes.
+    pub fn memory_limit(&self) -> usize {
+        (self.frame_memory_gb as usize) << 30
     }
 }
 
@@ -89,18 +86,13 @@ mod tests {
         let path = dir.join("nested/settings.json");
         assert_eq!(Settings::load_from(&path), Settings::default());
 
-        let s = Settings {
-            frames_ahead: 256,
-            frames_behind: 16,
-        };
+        let s = Settings { frame_memory_gb: 5 };
         s.save_to(&path);
         assert_eq!(Settings::load_from(&path), s);
 
         // Unknown or missing fields keep defaults; garbage falls back.
-        std::fs::write(&path, br#"{"frames_behind": 7, "future": true}"#).unwrap();
-        let partial = Settings::load_from(&path);
-        assert_eq!(partial.frames_behind, 7);
-        assert_eq!(partial.frames_ahead, Settings::default().frames_ahead);
+        std::fs::write(&path, br#"{"future": true}"#).unwrap();
+        assert_eq!(Settings::load_from(&path), Settings::default());
         std::fs::write(&path, b"not json").unwrap();
         assert_eq!(Settings::load_from(&path), Settings::default());
         std::fs::remove_dir_all(&dir).ok();

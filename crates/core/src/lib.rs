@@ -13,7 +13,7 @@ pub mod session;
 mod source;
 pub mod sweep;
 
-pub use cache::CacheWindow;
+pub use cache::DEFAULT_MEMORY_LIMIT;
 pub use decode::{DecodeService, DecodedFrame};
 pub use index::{IndexProgress, StreamIndex};
 pub use indexer::Indexer;

@@ -349,17 +349,13 @@ impl App {
                 self.settings_open = !self.settings_open;
                 Task::none()
             }
-            Message::SetFramesAhead(n) => {
-                self.settings.frames_ahead = n;
+            Message::SetFrameMemory(gigabytes) => {
+                self.settings.frame_memory_gb = gigabytes;
                 Task::none()
             }
-            Message::SetFramesBehind(n) => {
-                self.settings.frames_behind = n;
-                Task::none()
-            }
-            Message::ApplyWindow => {
+            Message::ApplyFrameMemory => {
                 if let Some(tx) = &self.worker {
-                    let _ = tx.send(Command::SetWindow(self.settings.window()));
+                    let _ = tx.send(Command::SetMemoryLimit(self.settings.memory_limit()));
                 }
                 Task::none()
             }
@@ -458,7 +454,7 @@ impl App {
     fn on_worker(&mut self, event: worker::Event) -> Task<Message> {
         match event {
             worker::Event::Ready(tx) => {
-                let _ = tx.send(Command::SetWindow(self.settings.window()));
+                let _ = tx.send(Command::SetMemoryLimit(self.settings.memory_limit()));
                 self.worker = Some(tx);
                 if let Some(path) = self.file.clone() {
                     self.open(path, None);
