@@ -411,3 +411,18 @@ fn reads_the_colors_of_the_stream() {
         std::fs::remove_file(&path).ok();
     }
 }
+
+/// The lower POC of the fields of an IDR picture is 0 (8.2.1); here the
+/// bottom field comes first.
+#[test]
+fn h264_frames_have_the_poc_of_their_first_field() {
+    for name in ["h264_interlaced.264", "h264_mbaff.264"] {
+        let index = Indexer.index(&*fixture(name), |_| {}).unwrap().0;
+        let idrs = index.frames.iter().filter(|f| f.is_idr);
+        let pocs: Vec<i32> = idrs.map(|f| f.poc).collect();
+        assert!(
+            !pocs.is_empty() && pocs.iter().all(|&p| p == 0),
+            "{name}: {pocs:?}"
+        );
+    }
+}
