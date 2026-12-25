@@ -19,7 +19,7 @@ struct Uniforms {
 @group(0) @binding(1) var u_tex: texture_2d<f32>;
 @group(0) @binding(2) var v_tex: texture_2d<f32>;
 @group(0) @binding(3) var samp: sampler;
-@group(0) @binding(4) var<uniform> uniforms: Uniforms;
+@group(1) @binding(0) var<uniform> uniforms: Uniforms;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,

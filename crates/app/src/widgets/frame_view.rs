@@ -84,8 +84,9 @@ pub struct FrameView<'a> {
     pub interactive: bool,
     /// Distinct id per on-screen frame view. iced keeps one pipeline object
     /// per primitive type, so simultaneous views (video pane + block
-    /// magnifier) must key their GPU resources by instance or the
-    /// last-prepared view's transform would drive every draw.
+    /// magnifier) must key their uniforms by instance or the last-prepared
+    /// view's transform would drive every draw. Everything else is uploaded
+    /// once: all views show the same picture and overlays.
     pub instance: u64,
     /// Monotonic id so the pipeline knows when to re-upload textures; must
     /// change when the displayed image (frame OR stage/diff) changes.
@@ -401,8 +402,8 @@ impl shader::Primitive for FramePrimitive {
         let image: &streamlens_types::PlanarImage =
             self.override_image.as_deref().unwrap_or(&frame.image);
 
-        let (shared, inst) = pipeline.instance_mut(device, self.instance);
-        inst.upload_frame(device, queue, image, self.generation, &shared.sampler);
+        pipeline.upload_frame(device, queue, image, self.generation);
+        pipeline.upload_overlays(device, queue, &self.segments, &self.glyphs);
 
         // Image → widget-normalized transform.
         let (bw, bh) = self.bounds_size;
@@ -421,7 +422,7 @@ impl shader::Primitive for FramePrimitive {
         } else {
             (1.0, 0.0)
         };
-        inst.upload_uniforms(
+        pipeline.view_mut(device, self.instance).upload(
             queue,
             [iw * scale.0, ih * scale.1, offset.0, offset.1],
             [
@@ -444,20 +445,11 @@ impl shader::Primitive for FramePrimitive {
             [scale.0, scale.1, offset.0, offset.1],
             [(1.0 / self.zoom).clamp(0.05, 4.0), self.zoom, 0.0, 0.0],
         );
-        inst.upload_segments(device, queue, &self.segments);
-        inst.upload_glyphs(device, queue, &self.glyphs);
     }
 
     fn draw(&self, pipeline: &Self::Pipeline, render_pass: &mut wgpu::RenderPass<'_>) -> bool {
         if self.frame.is_some() {
-            if let Some((shared, inst)) = pipeline.instance(self.instance) {
-                inst.draw(
-                    shared,
-                    render_pass,
-                    self.segments.len() as u32,
-                    self.glyphs.len() as u32,
-                );
-            }
+            pipeline.draw(self.instance, render_pass);
         }
         true
     }
@@ -470,55 +462,93 @@ mod pipeline {
     use streamlens_types::{PlanarImage, Subsampling};
 
     /// iced stores one pipeline object per primitive type, shared by every
-    /// frame-view widget on screen. Pipelines/samplers/atlas are genuinely
-    /// shareable; textures, uniforms and instance buffers are keyed per
-    /// widget instance so simultaneous views don't overwrite each other.
+    /// frame-view widget on screen. The views show the same picture and
+    /// overlays; only the uniforms are keyed per widget instance.
     pub struct FramePipeline {
-        pub(super) shared: Shared,
-        instances: HashMap<u64, Instance>,
-    }
-
-    pub struct Shared {
         frame_pipeline: wgpu::RenderPipeline,
         overlay_pipeline: wgpu::RenderPipeline,
         glyph_pipeline: wgpu::RenderPipeline,
-        pub(super) sampler: wgpu::Sampler,
+        sampler: wgpu::Sampler,
         atlas_view: wgpu::TextureView,
         atlas_sampler: wgpu::Sampler,
+        picture: Option<Picture>,
+        segments: Instances<Segment>,
+        glyphs: Instances<Glyph>,
+        views: HashMap<u64, View>,
+    }
+
+    struct Picture {
+        planes: [wgpu::Texture; 3],
+        dims: (u32, u32, u8, Subsampling),
+        bind_group: wgpu::BindGroup,
+        generation: u64,
+    }
+
+    /// Per-instance vertex data, uploaded again only when it changes.
+    struct Instances<T> {
+        buffer: Option<wgpu::Buffer>,
+        capacity: usize,
+        uploaded: Arc<Vec<T>>,
     }
 
     /// Per-widget GPU resources.
-    pub struct Instance {
+    pub struct View {
         uniforms: wgpu::Buffer,
         overlay_uniforms: wgpu::Buffer,
-        textures: Option<Textures>,
-        bind_group: Option<wgpu::BindGroup>,
+        frame_bind_group: wgpu::BindGroup,
         overlay_bind_group: wgpu::BindGroup,
         glyph_bind_group: wgpu::BindGroup,
-        segment_buffer: Option<wgpu::Buffer>,
-        segment_capacity: usize,
-        glyph_buffer: Option<wgpu::Buffer>,
-        glyph_capacity: usize,
-        uploaded_generation: u64,
     }
 
-    struct Textures {
-        planes: [wgpu::Texture; 3],
-        dims: (u32, u32, u8, Subsampling),
+    impl<T> Default for Instances<T> {
+        fn default() -> Self {
+            Self {
+                buffer: None,
+                capacity: 0,
+                uploaded: Arc::default(),
+            }
+        }
     }
 
-    impl FramePipeline {
-        pub fn instance_mut(&mut self, device: &wgpu::Device, id: u64) -> (&Shared, &mut Instance) {
-            let shared = &self.shared;
-            let inst = self
-                .instances
-                .entry(id)
-                .or_insert_with(|| Instance::new(device, shared));
-            (shared, inst)
+    impl<T> Instances<T> {
+        fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: &Arc<Vec<T>>) {
+            if Arc::ptr_eq(&self.uploaded, data) {
+                return;
+            }
+            self.uploaded = data.clone();
+            if data.is_empty() {
+                return;
+            }
+            if data.len() > self.capacity {
+                self.capacity = data.len().next_power_of_two();
+                self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("overlay instances"),
+                    size: (self.capacity * std::mem::size_of::<T>()) as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+            }
+            let buffer = self.buffer.as_ref().expect("allocated above");
+            // SAFETY: segments and glyphs are #[repr(C)] with only f32 fields.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(data.as_ptr().cast(), std::mem::size_of_val(&data[..]))
+            };
+            queue.write_buffer(buffer, 0, bytes);
         }
 
-        pub fn instance(&self, id: u64) -> Option<(&Shared, &Instance)> {
-            self.instances.get(&id).map(|i| (&self.shared, i))
+        fn draw(
+            &self,
+            pass: &mut wgpu::RenderPass<'_>,
+            pipeline: &wgpu::RenderPipeline,
+            bind_group: &wgpu::BindGroup,
+        ) {
+            let Some(buffer) = self.buffer.as_ref().filter(|_| !self.uploaded.is_empty()) else {
+                return;
+            };
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..4, 0..self.uploaded.len() as u32);
         }
     }
 
@@ -534,11 +564,12 @@ mod pipeline {
                 ..Default::default()
             });
 
-            let frame_layout = frame_bind_group_layout(device);
+            let picture_layout = picture_bind_group_layout(device);
+            let uniform_layout = uniform_bind_group_layout(device);
             let frame_pipeline_layout =
                 device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                     label: Some("frame pipeline layout"),
-                    bind_group_layouts: &[&frame_layout],
+                    bind_group_layouts: &[&picture_layout, &uniform_layout],
                     push_constant_ranges: &[],
                 });
             let frame_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -570,11 +601,10 @@ mod pipeline {
                 cache: None,
             });
 
-            let overlay_layout = overlay_bind_group_layout(device);
             let overlay_pipeline_layout =
                 device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                     label: Some("overlay pipeline layout"),
-                    bind_group_layouts: &[&overlay_layout],
+                    bind_group_layouts: &[&uniform_layout],
                     push_constant_ranges: &[],
                 });
             let overlay_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -672,72 +702,24 @@ mod pipeline {
             });
 
             Self {
-                shared: Shared {
-                    frame_pipeline,
-                    overlay_pipeline,
-                    glyph_pipeline,
-                    sampler,
-                    atlas_view,
-                    atlas_sampler,
-                },
-                instances: HashMap::new(),
+                frame_pipeline,
+                overlay_pipeline,
+                glyph_pipeline,
+                sampler,
+                atlas_view,
+                atlas_sampler,
+                picture: None,
+                segments: Instances::default(),
+                glyphs: Instances::default(),
+                views: HashMap::new(),
             }
         }
     }
 
-    impl Instance {
-        fn new(device: &wgpu::Device, shared: &Shared) -> Self {
-            let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("frame uniforms"),
-                size: 48,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let overlay_uniforms = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("overlay uniforms"),
-                size: 32,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let overlay_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("overlay bind group"),
-                layout: &overlay_bind_group_layout(device),
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: overlay_uniforms.as_entire_binding(),
-                }],
-            });
-            let glyph_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("glyph bind group"),
-                layout: &glyph_bind_group_layout(device),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: overlay_uniforms.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&shared.atlas_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&shared.atlas_sampler),
-                    },
-                ],
-            });
-            Self {
-                uniforms,
-                overlay_uniforms,
-                textures: None,
-                bind_group: None,
-                overlay_bind_group,
-                glyph_bind_group,
-                segment_buffer: None,
-                segment_capacity: 0,
-                glyph_buffer: None,
-                glyph_capacity: 0,
-                uploaded_generation: u64::MAX,
-            }
+    impl FramePipeline {
+        pub fn view_mut(&mut self, device: &wgpu::Device, id: u64) -> &mut View {
+            let new = || View::new(device, &self.atlas_view, &self.atlas_sampler);
+            self.views.entry(id).or_insert_with(new)
         }
 
         pub fn upload_frame(
@@ -746,13 +728,12 @@ mod pipeline {
             queue: &wgpu::Queue,
             img: &PlanarImage,
             generation: u64,
-            sampler: &wgpu::Sampler,
         ) {
-            if self.uploaded_generation == generation {
+            if self.picture.as_ref().map(|p| p.generation) == Some(generation) {
                 return;
             }
             let dims = (img.width, img.height, img.bit_depth, img.subsampling);
-            let needs_alloc = self.textures.as_ref().is_none_or(|t| t.dims != dims);
+            let needs_alloc = self.picture.as_ref().is_none_or(|p| p.dims != dims);
             if needs_alloc {
                 // R16Unorm needs TEXTURE_FORMAT_16BIT_NORM, which iced does
                 // not request; RG8Unorm takes the same little-endian u16
@@ -781,18 +762,13 @@ mod pipeline {
                     })
                 };
                 let (cw, ch) = img.plane_dims(1);
-                let textures = Textures {
-                    planes: [make(img.width, img.height), make(cw, ch), make(cw, ch)],
-                    dims,
-                };
-                let views: Vec<wgpu::TextureView> = textures
-                    .planes
-                    .iter()
-                    .map(|t| t.create_view(&Default::default()))
-                    .collect();
-                self.bind_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("frame bind group"),
-                    layout: &frame_bind_group_layout(device),
+                let planes = [make(img.width, img.height), make(cw, ch), make(cw, ch)];
+                let views = planes
+                    .each_ref()
+                    .map(|t| t.create_view(&Default::default()));
+                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("picture bind group"),
+                    layout: &picture_bind_group_layout(device),
                     entries: &[
                         wgpu::BindGroupEntry {
                             binding: 0,
@@ -808,25 +784,107 @@ mod pipeline {
                         },
                         wgpu::BindGroupEntry {
                             binding: 3,
-                            resource: wgpu::BindingResource::Sampler(sampler),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 4,
-                            resource: self.uniforms.as_entire_binding(),
+                            resource: wgpu::BindingResource::Sampler(&self.sampler),
                         },
                     ],
-                }));
-                self.textures = Some(textures);
+                });
+                self.picture = Some(Picture {
+                    planes,
+                    dims,
+                    bind_group,
+                    generation,
+                });
             }
 
-            let textures = self.textures.as_ref().expect("allocated above");
-            for (i, tex) in textures.planes.iter().enumerate() {
+            let picture = self.picture.as_mut().expect("allocated above");
+            for (i, tex) in picture.planes.iter().enumerate() {
                 write_plane(queue, tex, img, i);
             }
-            self.uploaded_generation = generation;
+            picture.generation = generation;
         }
 
-        pub fn upload_uniforms(
+        pub fn upload_overlays(
+            &mut self,
+            device: &wgpu::Device,
+            queue: &wgpu::Queue,
+            segments: &Arc<Vec<Segment>>,
+            glyphs: &Arc<Vec<Glyph>>,
+        ) {
+            self.segments.upload(device, queue, segments);
+            self.glyphs.upload(device, queue, glyphs);
+        }
+
+        pub fn draw(&self, view: u64, pass: &mut wgpu::RenderPass<'_>) {
+            let (Some(view), Some(picture)) = (self.views.get(&view), &self.picture) else {
+                return;
+            };
+            pass.set_pipeline(&self.frame_pipeline);
+            pass.set_bind_group(0, &picture.bind_group, &[]);
+            pass.set_bind_group(1, &view.frame_bind_group, &[]);
+            pass.draw(0..4, 0..1);
+            self.segments
+                .draw(pass, &self.overlay_pipeline, &view.overlay_bind_group);
+            self.glyphs
+                .draw(pass, &self.glyph_pipeline, &view.glyph_bind_group);
+        }
+    }
+
+    impl View {
+        fn new(
+            device: &wgpu::Device,
+            atlas_view: &wgpu::TextureView,
+            atlas_sampler: &wgpu::Sampler,
+        ) -> Self {
+            let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("frame uniforms"),
+                size: 48,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let overlay_uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("overlay uniforms"),
+                size: 32,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let uniform_bind_group = |buffer: &wgpu::Buffer| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("uniform bind group"),
+                    layout: &uniform_bind_group_layout(device),
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffer.as_entire_binding(),
+                    }],
+                })
+            };
+            let glyph_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("glyph bind group"),
+                layout: &glyph_bind_group_layout(device),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: overlay_uniforms.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(atlas_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(atlas_sampler),
+                    },
+                ],
+            });
+            Self {
+                frame_bind_group: uniform_bind_group(&uniforms),
+                overlay_bind_group: uniform_bind_group(&overlay_uniforms),
+                glyph_bind_group,
+                uniforms,
+                overlay_uniforms,
+            }
+        }
+
+        pub fn upload(
             &self,
             queue: &wgpu::Queue,
             transform: [f32; 4],
@@ -845,93 +903,14 @@ mod pipeline {
             odata[16..].copy_from_slice(bytemuck_cast(&overlay_params));
             queue.write_buffer(&self.overlay_uniforms, 0, &odata);
         }
-
-        pub fn upload_glyphs(
-            &mut self,
-            device: &wgpu::Device,
-            queue: &wgpu::Queue,
-            glyphs: &[Glyph],
-        ) {
-            if glyphs.is_empty() {
-                return;
-            }
-            if glyphs.len() > self.glyph_capacity {
-                self.glyph_capacity = glyphs.len().next_power_of_two();
-                self.glyph_buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("glyph instances"),
-                    size: (self.glyph_capacity * std::mem::size_of::<Glyph>()) as u64,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }));
-            }
-            let buffer = self.glyph_buffer.as_ref().expect("allocated above");
-            let bytes = unsafe {
-                std::slice::from_raw_parts(glyphs.as_ptr().cast(), std::mem::size_of_val(glyphs))
-            };
-            queue.write_buffer(buffer, 0, bytes);
-        }
-
-        pub fn upload_segments(
-            &mut self,
-            device: &wgpu::Device,
-            queue: &wgpu::Queue,
-            segments: &[Segment],
-        ) {
-            if segments.is_empty() {
-                return;
-            }
-            if segments.len() > self.segment_capacity {
-                self.segment_capacity = segments.len().next_power_of_two();
-                self.segment_buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("overlay segments"),
-                    size: (self.segment_capacity * std::mem::size_of::<Segment>()) as u64,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }));
-            }
-            let buffer = self.segment_buffer.as_ref().expect("allocated above");
-            queue.write_buffer(buffer, 0, segment_bytes(segments));
-        }
-
-        pub fn draw(
-            &self,
-            shared: &Shared,
-            pass: &mut wgpu::RenderPass<'_>,
-            segment_count: u32,
-            glyph_count: u32,
-        ) {
-            let Some(bind_group) = &self.bind_group else {
-                return;
-            };
-            pass.set_pipeline(&shared.frame_pipeline);
-            pass.set_bind_group(0, bind_group, &[]);
-            pass.draw(0..4, 0..1);
-
-            if segment_count > 0 {
-                if let Some(segments) = &self.segment_buffer {
-                    pass.set_pipeline(&shared.overlay_pipeline);
-                    pass.set_bind_group(0, &self.overlay_bind_group, &[]);
-                    pass.set_vertex_buffer(0, segments.slice(..));
-                    pass.draw(0..4, 0..segment_count);
-                }
-            }
-            if glyph_count > 0 {
-                if let Some(glyphs) = &self.glyph_buffer {
-                    pass.set_pipeline(&shared.glyph_pipeline);
-                    pass.set_bind_group(0, &self.glyph_bind_group, &[]);
-                    pass.set_vertex_buffer(0, glyphs.slice(..));
-                    pass.draw(0..4, 0..glyph_count);
-                }
-            }
-        }
     }
 
-    fn overlay_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    fn uniform_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("overlay bind group layout"),
+            label: Some("uniform bind group layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -976,7 +955,7 @@ mod pipeline {
         })
     }
 
-    fn frame_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    fn picture_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         let texture = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -988,7 +967,7 @@ mod pipeline {
             count: None,
         };
         device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("frame bind group layout"),
+            label: Some("picture bind group layout"),
             entries: &[
                 texture(0),
                 texture(1),
@@ -997,16 +976,6 @@ mod pipeline {
                     binding: 3,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
                     count: None,
                 },
             ],
@@ -1048,13 +1017,6 @@ mod pipeline {
     fn bytemuck_cast(v: &[f32; 4]) -> &[u8] {
         // f32 slices are always safely viewable as bytes.
         unsafe { std::slice::from_raw_parts(v.as_ptr().cast(), 16) }
-    }
-
-    fn segment_bytes(segments: &[Segment]) -> &[u8] {
-        // Segment is #[repr(C)] with only f32 fields.
-        unsafe {
-            std::slice::from_raw_parts(segments.as_ptr().cast(), std::mem::size_of_val(segments))
-        }
     }
 
     /// 5x7 bitmap font strip for '0'-'9' and '-' (row bits, MSB = left).
