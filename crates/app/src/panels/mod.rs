@@ -11,6 +11,7 @@ use crate::theme;
 pub mod block;
 pub mod headers;
 pub mod info;
+pub mod problems;
 pub mod stats;
 pub mod stream;
 
@@ -49,6 +50,21 @@ pub fn tab_bar(active: Tab) -> Element<'static, Message> {
     // Wrap: a narrow pane flows tabs onto more lines instead of painting
     // over the neighboring pane.
     container(bar.wrap()).padding(4).into()
+}
+
+/// What the dock at the bottom shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DockTab {
+    #[default]
+    Errors,
+}
+
+impl DockTab {
+    pub fn label(&self) -> &'static str {
+        match self {
+            DockTab::Errors => "Errors",
+        }
+    }
 }
 
 fn nav_row(label: String, target: u32) -> Element<'static, Message> {

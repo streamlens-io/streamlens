@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
-use streamlens_syntax::diag::Diagnostics;
+use streamlens_syntax::diag::Diagnostic;
 use streamlens_syntax::AuSummary;
 use streamlens_types::{Codec, FrameRecord, StreamInfo};
 
@@ -49,7 +49,8 @@ pub struct StreamIndex {
     /// Whole-stream aggregates for the Stats panel (computed once here so
     /// the panel doesn't rescan every frame record per redraw).
     pub stats: StreamStats,
-    pub diagnostics: Diagnostics,
+    /// Problems of the published frames, in the order they were found.
+    pub diagnostics: Chunked<Diagnostic>,
     /// The analyzed file or URL; decoding reads the frames back from it.
     pub source: streamlens_media::Source,
     /// The pass started at this timestamp (ns) instead of the beginning:

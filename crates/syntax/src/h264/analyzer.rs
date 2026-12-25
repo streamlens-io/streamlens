@@ -100,7 +100,8 @@ impl AuAnalyzer for H264Analyzer {
             let header = match h264::parse_nal_header(&mut r) {
                 Ok(h) => h,
                 Err(e) => {
-                    diags.push(Severity::Error, nal.start_code_offset as u64, e.to_string());
+                    let message = format!("{}: {e}", nal_type.name());
+                    diags.push(decode_index, Severity::Error, message);
                     continue;
                 }
             };
@@ -162,7 +163,16 @@ impl AuAnalyzer for H264Analyzer {
                 Ok(())
             })();
             if let Err(e) = result {
-                diags.push(Severity::Error, nal.start_code_offset as u64, e.to_string());
+                let message = format!("{}: {e}", nal_type.name());
+                // A parameter set may come before the one it names; only a
+                // picture needs both.
+                let severity = match e {
+                    crate::Error::MissingParameterSet { .. } if !nal_type.is_vcl() => {
+                        Severity::Info
+                    }
+                    _ => Severity::Error,
+                };
+                diags.push(decode_index, severity, message);
             }
         }
 

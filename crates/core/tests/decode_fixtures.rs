@@ -537,7 +537,8 @@ fn decodes_after_a_sample_of_zeros() {
     let mut session = Session::open(&path, |_| {}).unwrap();
     let damaged = session.index();
     assert_eq!(damaged.frames.len(), index.frames.len() - 1);
-    assert_eq!(damaged.diagnostics.items.len(), 1);
+    let problems: Vec<u32> = damaged.diagnostics.iter().map(|d| d.decode_index).collect();
+    assert_eq!(problems, [40]);
     for i in 0..damaged.frames.len() as u32 {
         assert!(session.frame(i).is_ok(), "frame {i}");
     }

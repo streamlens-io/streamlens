@@ -10,6 +10,8 @@ use iced::{Color, Event, Point, Rectangle, Renderer, Size, Theme};
 /// The chart's playhead color.
 const ACCENT: Color = Color::from_rgb(0.30, 0.82, 0.88);
 
+const PROBLEM: Color = Color::from_rgb(0.90, 0.28, 0.30);
+
 /// Jump to a fraction (0..1) of the stream. `press` is the click; drags
 /// that follow it send `false`.
 #[derive(Debug, Clone, Copy)]
@@ -26,6 +28,8 @@ pub struct Overview {
     /// The chart's visible window: from, length.
     pub window: (f32, f32),
     pub current: f32,
+    /// Frames with a problem.
+    pub marks: Vec<f32>,
 }
 
 #[derive(Default)]
@@ -100,6 +104,11 @@ impl<Message: From<Seek>> canvas::Program<Message> for Overview {
         let x1 = x_of(from + length).max(x0 + 3.0);
         rect(&mut frame, x0, x1, Color { a: 0.35, ..ACCENT });
 
+        for &mark in &self.marks {
+            let x = x_of(mark);
+            rect(&mut frame, x - 1.0, x + 1.0, PROBLEM);
+        }
+
         let x = x_of(self.current);
         rect(&mut frame, x - 1.0, x + 1.0, ACCENT);
         vec![frame.into_geometry()]
@@ -140,6 +149,7 @@ mod tests {
             indexed: (0.0, 50.0),
             window: (0.0, 10.0),
             current: 0.0,
+            marks: Vec::new(),
         };
         let bounds = Rectangle::new(Point::new(10.0, 0.0), Size::new(200.0, 10.0));
         let mut state = State::default();
