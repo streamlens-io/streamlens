@@ -1,0 +1,298 @@
+From 789b8248e4028c8c835070366771599345c43762 Mon Sep 17 00:00:00 2001
+From: Axel Tobieson <ax2070to-s@student.lu.se>
+Date: Fri, 25 Dec 2026 02:12:53 +0100
+Subject: [PATCH] Export the H.264 transform coefficients
+
+The AVOption "export_sl_coefficients" adds side data with the
+dequantized coefficients of all planes, taken from the macroblock before
+the inverse transform clears it. Each coefficient is at the position of
+its block plus its horizontal and vertical frequency.
+---
+ libavcodec/h264_mb.c          | 53 +++++++++++++++++++++++++++++++++++
+ libavcodec/h264_mb_template.c |  4 +++
+ libavcodec/h264_slice.c       |  7 +++++
+ libavcodec/h264dec.c          | 26 +++++++++++++++++
+ libavcodec/h264dec.h          | 15 ++++++++++
+ libavutil/frame.h             |  8 ++++++
+ libavutil/side_data.c         |  1 +
+ libavutil/sl_h264_analysis.h  | 19 +++++++++++++
+ 8 files changed, 133 insertions(+)
+
+diff --git a/libavcodec/h264_mb.c b/libavcodec/h264_mb.c
+index c71cd277..a24a695d 100644
+--- a/libavcodec/h264_mb.c
++++ b/libavcodec/h264_mb.c
+@@ -660,6 +660,55 @@ static av_noinline void sl_stages_capture(const H264Context *h, const H264SliceC
+ #define SL_BLOCK_OFFSET(i, stride) \
+     (((scan8[i] & 7) - 4) * 4 + ((scan8[i] >> 3) - 1) * 4 * (stride))
+ 
++/* Streamlens: stores a block of coefficients. sl->mb has them column by
++ * column, but row by row for lossless macroblocks (init_scan_tables()). */
++static void sl_store_block(const H264Context *h, const H264SliceContext *sl,
++                           uint8_t *dst, int stride, int index, int size,
++                           int transform_bypass)
++{
++    for (int v = 0; v < size; v++)
++        for (int u = 0; u < size; u++) {
++            const int i   = index + (transform_bypass ? v * size + u : u * size + v);
++            const int pos = v * stride + u;
++            if (h->pixel_shift)
++                ((int32_t *)dst)[pos] = ((const int32_t *)sl->mb)[i];
++            else
++                ((int16_t *)dst)[pos] = sl->mb[i];
++        }
++}
++
++/* Streamlens: stores the luma of the current macroblock, or a chroma plane that
++ * is coded like luma (4:4:4). The inverse transform clears sl->mb. */
++static av_noinline void sl_store_luma(const H264Context *h, const H264SliceContext *sl,
++                                      int mb_type, int transform_bypass, int p)
++{
++    const int stride = h->mb_width * 16;
++    const int size   = IS_8x8DCT(mb_type) ? 8 : 4;
++    uint8_t *const mb = h->sl_coefficients[p] +
++        ((sl->mb_y * 16 * stride + sl->mb_x * 16) * (size_t)2 << h->pixel_shift);
++
++    for (int i = 0; i < 16; i += size * size / 16)
++        sl_store_block(h, sl, mb + (SL_BLOCK_OFFSET(i, stride) * 2 << h->pixel_shift),
++                       stride, p * 256 + i * 16, size, transform_bypass);
++}
++
++/* Streamlens: stores the 4x4 chroma blocks of the current macroblock, which
++ * have their DC already. */
++static av_noinline void sl_store_chroma(const H264Context *h, const H264SliceContext *sl,
++                                        int transform_bypass)
++{
++    const int stride = h->mb_width * 8;
++    const int mb_h   = 16 >> h->chroma_y_shift;
++
++    for (int p = 1; p < 3; p++)
++        for (int i = 0; i < mb_h / 2; i++) {
++            const size_t pos = (sl->mb_y * mb_h + (i >> 1) * 4) * stride +
++                               sl->mb_x * 8 + (i & 1) * 4;
++            sl_store_block(h, sl, h->sl_coefficients[p] + (pos * 2 << h->pixel_shift),
++                           stride, (p * 16 + i) * 16, 4, transform_bypass);
++        }
++}
++
+ static av_always_inline void hl_decode_mb_predict_luma(const H264Context *h,
+                                                        H264SliceContext *sl,
+                                                        int mb_type, int simple,
+@@ -680,6 +729,8 @@ static av_always_inline void hl_decode_mb_predict_luma(const H264Context *h,
+         ? sl_stages_mb(sl, h->sl_stages_pred_y, &sl_stride, 16, 16) : NULL;
+     block_offset += 16 * p;
+     if (IS_INTRA4x4(mb_type)) {
++        if (h->sl_coefficients[p])
++            sl_store_luma(h, sl, mb_type, transform_bypass, p);
+         if (IS_8x8DCT(mb_type)) {
+             if (transform_bypass) {
+                 idct_dc_add =
+@@ -808,6 +859,8 @@ static av_always_inline void hl_decode_mb_idct_luma(const H264Context *h, H264Sl
+     int i;
+     block_offset += 16 * p;
+     if (!IS_INTRA4x4(mb_type)) {
++        if (h->sl_coefficients[p] && (IS_INTRA16x16(mb_type) || (sl->cbp & 15)))
++            sl_store_luma(h, sl, mb_type, transform_bypass, p);
+         if (IS_INTRA16x16(mb_type)) {
+             if (transform_bypass) {
+                 if (h->ps.sps->profile_idc == 244 &&
+diff --git a/libavcodec/h264_mb_template.c b/libavcodec/h264_mb_template.c
+index f67fad8f..ae978fe5 100644
+--- a/libavcodec/h264_mb_template.c
++++ b/libavcodec/h264_mb_template.c
+@@ -202,6 +202,8 @@ static av_noinline void FUNC(hl_decode_mb)(const H264Context *h, H264SliceContex
+             (sl->cbp & 0x30)) {
+             uint8_t *dest[2] = { dest_cb, dest_cr };
+             if (transform_bypass) {
++                if (h->sl_coefficients[1])
++                    sl_store_chroma(h, sl, 1);
+                 if (IS_INTRA(mb_type) && h->ps.sps->profile_idc == 244 &&
+                     (sl->chroma_pred_mode == VERT_PRED8x8 ||
+                      sl->chroma_pred_mode == HOR_PRED8x8)) {
+@@ -247,6 +249,8 @@ static av_noinline void FUNC(hl_decode_mb)(const H264Context *h, H264SliceContex
+                 if (sl->non_zero_count_cache[scan8[CHROMA_DC_BLOCK_INDEX + 1]])
+                     h->h264dsp.chroma_dc_dequant_idct(sl->mb + (16 * 16 * 2 << PIXEL_SHIFT),
+                                                       h->ps.pps->dequant4_coeff[IS_INTRA(mb_type) ? 2 : 5][qp[1]][0]);
++                if (h->sl_coefficients[1])
++                    sl_store_chroma(h, sl, 0);
+                 h->h264dsp.idct_add8(dest, block_offset,
+                                      sl->mb, uvlinesize,
+                                      sl->non_zero_count_cache);
+diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
+index 7b7c346f..da161556 100644
+--- a/libavcodec/h264_slice.c
++++ b/libavcodec/h264_slice.c
+@@ -417,6 +417,7 @@ int ff_h264_update_thread_context(AVCodecContext *dst,
+      * into the side data that this one allocated for the first field. */
+     h->sl_analysis_recs        = h1->sl_analysis_recs;
+     h->sl_edge_strengths       = h1->sl_edge_strengths;
++    memcpy(h->sl_coefficients, h1->sl_coefficients, sizeof(h->sl_coefficients));
+     h->sl_stages_pred_y        = h1->sl_stages_pred_y;
+     h->sl_stages_pred_cb       = h1->sl_stages_pred_cb;
+     h->sl_stages_pred_cr       = h1->sl_stages_pred_cr;
+@@ -576,6 +577,12 @@ static int h264_frame_start(H264Context *h)
+         if (ret < 0)
+             return ret;
+     }
++    memset(h->sl_coefficients, 0, sizeof(h->sl_coefficients));
++    if (h->export_sl_coefficients) {
++        ret = ff_h264_sl_coefficients_alloc(h, pic);
++        if (ret < 0)
++            return ret;
++    }
+ 
+     h->cur_pic_ptr = pic;
+     ff_h264_unref_picture(&h->cur_pic);
+diff --git a/libavcodec/h264dec.c b/libavcodec/h264dec.c
+index 1b8fec14..66739b6c 100644
+--- a/libavcodec/h264dec.c
++++ b/libavcodec/h264dec.c
+@@ -159,6 +159,7 @@ void ff_h264_free_tables(H264Context *h)
+ 
+     h->sl_analysis_recs    = NULL;
+     h->sl_edge_strengths   = NULL;
++    memset(h->sl_coefficients, 0, sizeof(h->sl_coefficients));
+     h->sl_stages_pred_y    = NULL;
+     h->sl_stages_pred_cb   = NULL;
+     h->sl_stages_pred_cr   = NULL;
+@@ -1013,6 +1014,30 @@ int ff_h264_sl_loop_filter_alloc(H264Context *h, H264Picture *pic)
+     return 0;
+ }
+ 
++int ff_h264_sl_coefficients_alloc(H264Context *h, H264Picture *pic)
++{
++    const int planes = h->ps.sps->chroma_format_idc ? 3 : 1;
++    SLH264CoefficientsHeader hdr = { .bytes_per_coefficient = 2 << h->pixel_shift };
++    size_t blob_size = sizeof(hdr);
++    AVFrameSideData *sd;
++
++    for (int p = 0; p < planes; p++) {
++        hdr.width[p]  = pic->mb_width  * 16 >> (p ? h->chroma_x_shift : 0);
++        hdr.height[p] = pic->mb_height * 16 >> (p ? h->chroma_y_shift : 0);
++        hdr.offset[p] = blob_size;
++        blob_size    += (size_t)hdr.width[p] * hdr.height[p] * hdr.bytes_per_coefficient;
++    }
++
++    sd = av_frame_new_side_data(pic->f, AV_FRAME_DATA_SL_H264_COEFFICIENTS, blob_size);
++    if (!sd)
++        return AVERROR(ENOMEM);
++    memset(sd->data, 0, blob_size);
++    memcpy(sd->data, &hdr, sizeof(hdr));
++    for (int p = 0; p < planes; p++)
++        h->sl_coefficients[p] = sd->data + hdr.offset[p];
++    return 0;
++}
++
+ static int output_frame(H264Context *h, AVFrame *dst, H264Picture *srcp)
+ {
+     int ret;
+@@ -1259,6 +1284,7 @@ static const AVOption h264_options[] = {
+     { "export_sl_analysis", "Export Streamlens per-MB analysis side data (FF_THREAD_FRAME safe)", OFFSET(export_sl_analysis), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, VD },
+     { "export_sl_stages", "Also export predicted/unfiltered stage planes (needs export_sl_analysis)", OFFSET(export_sl_stages), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, VD },
+     { "export_sl_loop_filter", "Export the Streamlens deblocking edge strengths", OFFSET(export_sl_loop_filter), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, VD },
++    { "export_sl_coefficients", "Export the Streamlens transform coefficients", OFFSET(export_sl_coefficients), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, VD },
+     { "sl_decode_order", "Return every picture as soon as it is decoded, in decoding order", OFFSET(sl_decode_order), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, VD },
+     { NULL },
+ };
+diff --git a/libavcodec/h264dec.h b/libavcodec/h264dec.h
+index 5f8cdc16..db2050a5 100644
+--- a/libavcodec/h264dec.h
++++ b/libavcodec/h264dec.h
+@@ -590,6 +590,9 @@ typedef struct H264Context {
+     /** Streamlens: export the deblocking edge strengths (AVOption
+      *  "export_sl_loop_filter"). */
+     int export_sl_loop_filter;
++    /** Streamlens: export the transform coefficients (AVOption
++     *  "export_sl_coefficients"; as large as 2 to 4 frames). */
++    int export_sl_coefficients;
+     /** Streamlens: return every picture as soon as it is decoded, in decoding
+      *  order (AVOption "sl_decode_order"). */
+     int sl_decode_order;
+@@ -625,6 +628,12 @@ typedef struct H264Context {
+      * sl_analysis_recs.
+      */
+     uint8_t *sl_edge_strengths;
++
++    /**
++     * Planes in the AV_FRAME_DATA_SL_H264_COEFFICIENTS side data; NULL when
++     * export_sl_coefficients is 0 or the picture has no such plane.
++     */
++    uint8_t *sl_coefficients[3];
+ } H264Context;
+ 
+ extern const uint16_t ff_h264_mb_sizes[4];
+@@ -742,6 +751,12 @@ int ff_h264_sl_stages_alloc(H264Context *h, H264Picture *pic);
+  */
+ int ff_h264_sl_loop_filter_alloc(H264Context *h, H264Picture *pic);
+ 
++/**
++ * Allocate the SL_H264_COEFFICIENTS side data blob on pic->f and set
++ * h->sl_coefficients.
++ */
++int ff_h264_sl_coefficients_alloc(H264Context *h, H264Picture *pic);
++
+ int ff_h264_ref_picture(H264Picture *dst, const H264Picture *src);
+ int ff_h264_replace_picture(H264Picture *dst, const H264Picture *src);
+ void ff_h264_unref_picture(H264Picture *pic);
+diff --git a/libavutil/frame.h b/libavutil/frame.h
+index e1fdb6b1..a689ea70 100644
+--- a/libavutil/frame.h
++++ b/libavutil/frame.h
+@@ -289,6 +289,14 @@ enum AVFrameSideDataType {
+      * Enabled via the h264 decoder AVOption "export_sl_loop_filter".
+      */
+     AV_FRAME_DATA_SL_H264_LOOP_FILTER,
++
++    /**
++     * Streamlens H.264 transform coefficients. The payload is a
++     * SLH264CoefficientsHeader followed by a plane of coefficients per color
++     * component, as defined in libavutil/sl_h264_analysis.h.
++     * Enabled via the h264 decoder AVOption "export_sl_coefficients".
++     */
++    AV_FRAME_DATA_SL_H264_COEFFICIENTS,
+ };
+ 
+ enum AVActiveFormatDescription {
+diff --git a/libavutil/side_data.c b/libavutil/side_data.c
+index a7a7f9b5..b22d2a1b 100644
+--- a/libavutil/side_data.c
++++ b/libavutil/side_data.c
+@@ -60,6 +60,7 @@ static const AVSideDataDescriptor sd_props[] = {
+     [AV_FRAME_DATA_SL_H264_ANALYSIS]            = { "Streamlens H.264 per-MB analysis",             AV_SIDE_DATA_PROP_SIZE_DEPENDENT },
+     [AV_FRAME_DATA_SL_H264_STAGES]              = { "Streamlens H.264 stage planes",                AV_SIDE_DATA_PROP_SIZE_DEPENDENT },
+     [AV_FRAME_DATA_SL_H264_LOOP_FILTER]         = { "Streamlens H.264 deblocking edge strengths",   AV_SIDE_DATA_PROP_SIZE_DEPENDENT },
++    [AV_FRAME_DATA_SL_H264_COEFFICIENTS]        = { "Streamlens H.264 transform coefficients",      AV_SIDE_DATA_PROP_SIZE_DEPENDENT },
+ };
+ 
+ const AVSideDataDescriptor *av_frame_side_data_desc(enum AVFrameSideDataType type)
+diff --git a/libavutil/sl_h264_analysis.h b/libavutil/sl_h264_analysis.h
+index 6cd7042b..f0ac3743 100644
+--- a/libavutil/sl_h264_analysis.h
++++ b/libavutil/sl_h264_analysis.h
+@@ -194,4 +194,23 @@ typedef struct SLH264StagesHeader {
+  */
+ #define SL_H264_EDGES_PER_MB 16
+ 
++/**
++ * Header for AV_FRAME_DATA_SL_H264_COEFFICIENTS.
++ *
++ * The coefficients as they enter the inverse 4x4 or 8x8 transform (8.5.12.2,
++ * 8.5.13), one per sample of the coded picture. Coefficient (u, v), u being
++ * the horizontal frequency, of the block at (x, y) is at (x + u, y + v). The
++ * DC of Intra16x16 luma and of chroma blocks is the result of the DC transform
++ * and scaling (8.5.10, 8.5.11). Lossless blocks have the coded values.
++ *
++ * MBs are in raster order, field MBs too: the MB with address (mb_x, mb_y) is
++ * at (16 * mb_x, 16 * mb_y) in luma. 4:0:0 has luma only.
++ */
++typedef struct SLH264CoefficientsHeader {
++    uint32_t bytes_per_coefficient; /**< 2 (int16_t), or 4 (int32_t) above 8 bits */
++    uint32_t width[3];              /**< also the stride */
++    uint32_t height[3];
++    uint32_t offset[3];             /**< bytes from the start of this header */
++} __attribute__((packed)) SLH264CoefficientsHeader;
++
+ #endif /* AVUTIL_SL_H264_ANALYSIS_H */
+-- 
+2.39.5 (Apple Git-154)
+

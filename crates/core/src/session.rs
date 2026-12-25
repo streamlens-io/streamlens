@@ -15,8 +15,10 @@ use crate::Error;
 
 /// Estimated bytes of one decoded frame of this stream: the planes plus
 /// roughly half again for the per-block analysis arenas, plus the stage
-/// planes (predicted, unfiltered, i16 residual) and the loop filter (a byte
-/// per 4x4 block and at most as much for SAO) when they are captured.
+/// planes (predicted, unfiltered, i16 residual), the loop filter (a byte
+/// per 4x4 block and at most as much for SAO) and the coefficients (6 bytes
+/// each, at most 1.5 per coded byte in 9 of 10 conformance streams) when they
+/// are captured.
 pub fn estimated_frame_bytes(index: &StreamIndex, capture: Capture) -> usize {
     let info = &index.info;
     let bps = if info.bit_depth > 8 { 2 } else { 1 };
@@ -29,7 +31,12 @@ pub fn estimated_frame_bytes(index: &StreamIndex, capture: Capture) -> usize {
         0
     };
     let loop_filter = if capture.loop_filter { luma / 8 } else { 0 };
-    image * 3 / 2 + stage_planes + loop_filter
+    let coefficients = if capture.coefficients {
+        9 * index.video_bytes as usize / index.frames.len().max(1)
+    } else {
+        0
+    };
+    image * 3 / 2 + stage_planes + loop_filter + coefficients
 }
 
 /// The access unit of a frame as the decoder gets it (Annex B), with the

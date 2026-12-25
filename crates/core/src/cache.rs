@@ -137,6 +137,7 @@ mod tests {
                 stages_supported: true,
                 stages: StagePlanes::default(),
                 loop_filter: None,
+                coefficients: None,
             }),
         }
     }

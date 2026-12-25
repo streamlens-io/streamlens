@@ -60,6 +60,9 @@ Dependency direction: `types ← syntax ← core ← app` and
 - `LoopFilter` — optional: the deblocking strengths of every 4x4 luma unit
   and the SAO parameters per CTU. The units are aligned in the coded picture;
   read them through `edge_strengths_at` / `deblocked_edges` / `sao_at`.
+- `CoefficientPlane` — optional, one per plane: the non-zero transform
+  coefficients in compressed rows. Read a block with `transform_block` and
+  `in_rect`.
 - `Capture` — which of the optional parts to capture.
 - `PlanarImage` — tightly packed planar YUV owned by the analysis layer, so
   FFmpeg/libde265 types never leak past `crates/media`.
@@ -105,10 +108,12 @@ pinned upstream releases plus `vendor/patches/`:
   `SLH264MBRecord` per MB (mb_type, sub-types, MVs for both lists per 4x4,
   ref indices, intra modes, QP, transform-8x8, slice id, coded bits) as
   frame side data, plus optional predicted/unfiltered stage planes
-  (`export_sl_stages`) and deblocking strengths (`export_sl_loop_filter`).
+  (`export_sl_stages`), deblocking strengths (`export_sl_loop_filter`) and
+  transform coefficients (`export_sl_coefficients`).
 - **libde265** (branch `streamlens-internals`): a YUView-style internals API
   (CB/PB/TU grids, intra dirs, per-CB QP) extended with stage-plane capture,
-  per-CTB bit counts, deblocking strengths, SAO parameters and a POC getter.
+  per-CTB bit counts, deblocking strengths, SAO parameters, transform
+  coefficients and a POC getter.
 
 `Demuxer` (`demux.rs`) opens a file with libavformat, picks the first
 H.264/H.265 track and yields Annex-B access units with container
@@ -128,8 +133,8 @@ playback, too.
 
 The FFmpeg analysis export is frame-thread-safe (proven by a differential
 smoke test: threads=1 vs threads=4 produce byte-identical pixels, analysis
-records, stage planes and deblocking strengths); the H.264 decoder uses auto
-frame threading (4K ≈ 1.8 ms/frame vs 9.8 single-threaded).
+records, stage planes, deblocking strengths and coefficients); the H.264
+decoder uses auto frame threading (4K ≈ 1.8 ms/frame vs 9.8 single-threaded).
 
 ## Core (`crates/core`)
 
@@ -231,6 +236,8 @@ scrolls by itself and draws only the visible rows.
   CLI, every tag comes back, analysis content assertions per codec.
 - `crates/media/tests/loop_filter.rs` — every sample that the loop filters
   changed is explained by the captured strengths and SAO parameters.
+- `crates/media/tests/coefficients.rs` — the inverse transforms of the
+  specifications, applied to the captured coefficients, give the residual.
 - `crates/core/tests` — indexing across containers, session decode
   (pixels vs ffmpeg CLI after a seek to every keyframe and leading
   picture), analysis flow, playback smoothness (`playback_smoothness.rs`;

@@ -632,6 +632,7 @@ impl App {
         let capture = Capture {
             stages: self.stage != Stage::Decoded,
             loop_filter: loop_filter.iter().any(|&o| self.overlays.is_on(o)),
+            coefficients: false,
         };
         if self.capture != capture {
             self.capture = capture;

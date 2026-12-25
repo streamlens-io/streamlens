@@ -724,6 +724,7 @@ fn h264_analysis_covers_both_fields() {
     let capture = Capture {
         stages: true,
         loop_filter: true,
+        coefficients: false,
     };
     let mut decoder = open_decoder(streamlens_types::Codec::H264, capture).expect("open decoder");
     let mut pictures = Vec::new();

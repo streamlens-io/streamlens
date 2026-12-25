@@ -3,12 +3,13 @@
 //! frame side data.
 
 use streamlens_types::analysis::{
-    ArenaRange, BlockBits, Capture, CodingUnit, FrameAnalysis, InterInfo, IntraInfo, LoopFilter,
-    MotionVector, PlanarImage, PredMode, PredictionUnit, Rect, SignedImage, StagePlanes,
-    Subsampling, SuperBlock, TransformUnit,
+    ArenaRange, BlockBits, Capture, CodingUnit, CoefficientPlane, FrameAnalysis, InterInfo,
+    IntraInfo, LoopFilter, MotionVector, PlanarImage, PredMode, PredictionUnit, Rect, SignedImage,
+    StagePlanes, Subsampling, SuperBlock, TransformUnit,
 };
 use streamlens_types::frame::Codec;
 
+use crate::coefficients::compress;
 use crate::crop::CropWindow;
 use crate::decode::{Decoder, Picture};
 use crate::ffi::ffmpeg::*;
@@ -164,8 +165,8 @@ unsafe fn extract_picture(
         let (pw, ph) = image.plane_dims(i);
         let row_bytes = pw as usize * sample;
         let stride = f.linesize[i] as usize;
-        let (x, y) = plane_origin(window, subsampling, i);
-        let src = f.data[i].add(y * stride + x * sample);
+        let (x, y) = window.plane_origin(subsampling, i);
+        let src = f.data[i].add(y as usize * stride + x as usize * sample);
         let mut plane = Vec::with_capacity(row_bytes * ph as usize);
         for row in 0..ph as usize {
             plane.extend_from_slice(std::slice::from_raw_parts(src.add(row * stride), row_bytes));
@@ -202,16 +203,6 @@ fn sample_format(format: i32) -> Result<(u8, Subsampling), Error> {
         Some((d.comp[0].depth as u8, subsampling))
     })
     .ok_or_else(|| Error::UnsupportedFormat(format!("H.264 pixel format {format}")))
-}
-
-/// Sample position of the cropping window in a plane.
-fn plane_origin(window: CropWindow, subsampling: Subsampling, plane: usize) -> (usize, usize) {
-    let (sx, sy) = match (plane, subsampling) {
-        (0, _) | (_, Subsampling::Cs444) => (0, 0),
-        (_, Subsampling::Cs422) => (1, 0),
-        _ => (1, 1),
-    };
-    ((window.x >> sx) as usize, (window.y >> sy) as usize)
 }
 
 /// Open a libavcodec H.264 decoder context with the streamlens analysis export enabled.
@@ -268,6 +259,7 @@ fn open_h264_decoder(capture: Capture) -> Result<AvState, String> {
         for (option, on) in [
             (c"export_sl_stages", capture.stages),
             (c"export_sl_loop_filter", capture.loop_filter),
+            (c"export_sl_coefficients", capture.coefficients),
         ] {
             let ret = av_opt_set_int(
                 ctx as *mut _,
@@ -405,6 +397,7 @@ unsafe fn build_analysis_from_avframe(
         stages_supported,
         stages,
         loop_filter: read_loop_filter(avframe, window),
+        coefficients: read_coefficients(avframe, window, subsampling),
     }
 }
 
@@ -470,9 +463,9 @@ unsafe fn parse_stages_from_avframe(
             } as usize;
             let (cols, rows) = image.plane_dims(i);
             let (cols, rows) = (cols as usize, rows as usize);
-            let (x, y) = plane_origin(window, subsampling, i);
+            let (x, y) = window.plane_origin(subsampling, i);
             let src = std::slice::from_raw_parts(
-                blob.add(offset as usize + y * stride + x),
+                blob.add(offset as usize + y as usize * stride + x as usize),
                 stride * (rows - 1) + cols,
             );
             let mut plane = Vec::with_capacity(cols * rows);
@@ -504,7 +497,6 @@ unsafe fn parse_stages_from_avframe(
         predicted: Some(predicted),
         unfiltered: Some(unfiltered),
         residual: Some(residual),
-        coefficients: None,
     }
 }
 
@@ -533,6 +525,37 @@ unsafe fn read_loop_filter(avframe: *const AVFrame, window: CropWindow) -> Optio
         edge_strengths,
         sao: Vec::new(),
     })
+}
+
+/// `None` when the decoder does not capture the coefficients.
+unsafe fn read_coefficients(
+    avframe: *const AVFrame,
+    window: CropWindow,
+    subsampling: Subsampling,
+) -> Option<Vec<CoefficientPlane>> {
+    let sd = av_frame_get_side_data(
+        avframe,
+        AVFrameSideDataType_AV_FRAME_DATA_SL_H264_COEFFICIENTS,
+    )
+    .as_ref()?;
+    let hdr = *(sd.data as *const SLH264CoefficientsHeader);
+    // libavcodec outputs grey chroma for monochrome streams.
+    let planes = (0..3).filter(|&p| hdr.width[p] > 0).map(|p| {
+        let crop = window.plane_origin(subsampling, p);
+        let (width, len) = (
+            hdr.width[p] as usize,
+            (hdr.width[p] * hdr.height[p]) as usize,
+        );
+        let data = sd.data.add(hdr.offset[p] as usize);
+        if hdr.bytes_per_coefficient == 2 {
+            let plane = std::slice::from_raw_parts(data as *const i16, len);
+            compress(plane.chunks_exact(width), crop)
+        } else {
+            let plane = std::slice::from_raw_parts(data as *const i32, len);
+            compress(plane.chunks_exact(width), crop)
+        }
+    });
+    Some(planes.collect())
 }
 
 /// `None` when the macroblock is outside the cropping window.
@@ -824,6 +847,7 @@ fn push_mb_tus(
         };
         out.push(TransformUnit {
             rect,
+            size: size as u8,
             depth: 0,
             // Intra16x16 always codes the luma DC coefficient of every
             // 4x4 block; the CBP quadrant bits only cover AC.
