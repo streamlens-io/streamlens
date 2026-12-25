@@ -359,9 +359,9 @@ fn build_analysis(
     }
 
     // --- Per-CTB bit counts ---
-    let mut ctb_bits_raw: Vec<u32> = vec![0u32; ctb_total];
+    let mut ctb_bits: Vec<u32> = vec![0u32; ctb_total];
     unsafe {
-        de265_internals_get_CTB_bits(img, ctb_bits_raw.as_mut_ptr());
+        de265_internals_get_CTB_bits(img, ctb_bits.as_mut_ptr());
     }
 
     // --- CB grid ---
@@ -376,9 +376,11 @@ fn build_analysis(
 
     let mut cb_info: Vec<u16> = vec![0u16; cb_total];
     let mut cb_qp: Vec<i8> = vec![0i8; cb_total];
+    let mut cb_bits: Vec<u32> = vec![0u32; cb_total];
     unsafe {
         de265_internals_get_CB_info(img, cb_info.as_mut_ptr());
         de265_internals_get_CB_QP(img, cb_qp.as_mut_ptr());
+        de265_internals_get_CB_bits(img, cb_bits.as_mut_ptr());
     }
 
     // --- PB grid ---
@@ -491,7 +493,6 @@ fn build_analysis(
         for ctb_col in ctb_cols.clone() {
             let ctb_idx = ctb_row as usize * ctb_w + ctb_col as usize;
             let slice_idx = ctb_slice[ctb_idx];
-            let ctb_bits = ctb_bits_raw[ctb_idx];
 
             let ctb_x = ctb_col * ctb_size;
             let ctb_y = ctb_row * ctb_size;
@@ -505,16 +506,16 @@ fn build_analysis(
             };
 
             // Collect CUs within this CTB from the CB grid.
-            let cus = build_cus_for_ctb(
+            let (cus, cu_bits) = build_cus_for_ctb(
                 &mut cus_arena,
                 &mut pus_arena,
                 &mut tus_arena,
                 ctb_x as i32,
                 ctb_y as i32,
                 ctb_size,
-                ctb_bits,
                 &cb_info,
                 &cb_qp,
+                &cb_bits,
                 cb_w,
                 cb_log2,
                 pb_w,
@@ -540,6 +541,7 @@ fn build_analysis(
                 tile_index: 0, // tile_index not exposed by internals API
                 field: false,
                 cus,
+                bits_outside_cus: ctb_bits[ctb_idx].saturating_sub(cu_bits),
             });
         }
     }
@@ -551,7 +553,6 @@ fn build_analysis(
         crop_x: window.x,
         crop_y: window.y,
         superblock_size: ctb_size,
-        cu_bits_estimated: true,
         poc,
         superblocks,
         cus: cus_arena,
@@ -564,6 +565,7 @@ fn build_analysis(
     }
 }
 
+/// Returns the CUs that the window shows, and the bits of all CUs.
 #[allow(clippy::too_many_arguments)]
 fn build_cus_for_ctb(
     cus_arena: &mut Vec<CodingUnit>,
@@ -572,9 +574,9 @@ fn build_cus_for_ctb(
     ctb_x: i32,
     ctb_y: i32,
     ctb_size: u32,
-    ctb_bits: u32,
     cb_info: &[u16],
     cb_qp: &[i8],
+    cb_bits: &[u32],
     cb_w: usize,
     cb_log2: u32, // log2 of the min-CB unit size
     pb_w: usize,
@@ -592,7 +594,8 @@ fn build_cus_for_ctb(
     ctb_log2: u32,
     pb_unit: u32,
     window: CropWindow,
-) -> ArenaRange {
+) -> (ArenaRange, u32) {
+    let mut all_bits = 0;
     let cu_start = cus_arena.len() as u32;
     let min_cb_size = 1u32 << cb_log2;
     // Number of min-CB units that fit in one CTB dimension.
@@ -601,14 +604,6 @@ fn build_cus_for_ctb(
     // Iterate over every min-CB unit within this CTB.
     let ctb_cb_x = ctb_x / min_cb_size as i32;
     let ctb_cb_y = ctb_y / min_cb_size as i32;
-
-    // First pass: collect (cu_area, cu_rect) for CUs in this CTB.
-    // We need this to distribute ctb_bits proportionally to CU area.
-    // (CABAC only gives byte-granularity per CTB, not per CU.)
-    // (coded rect, visible rect, part_mode, pred, qp, depth)
-    type CuParam = (Rect, Rect, u16, PredMode, i8, u8);
-    let mut cu_areas: Vec<u32> = Vec::new();
-    let mut cu_params: Vec<CuParam> = Vec::new();
 
     for local_row in 0..cbs_per_ctb_dim {
         for local_col in 0..cbs_per_ctb_dim {
@@ -630,6 +625,7 @@ fn build_cus_for_ctb(
                 continue;
             }
 
+            all_bits += cb_bits[cb_idx];
             let cb_size = 1u32 << log2_cb_size;
             let cu_rect = Rect {
                 x: (cb_col as u32 * min_cb_size) as u16,
@@ -653,83 +649,65 @@ fn build_cus_for_ctb(
                 _ => PredMode::Inter,
             };
 
-            let area = visible.w as u32 * visible.h as u32;
-            cu_areas.push(area);
-            cu_params.push((cu_rect, visible, part_mode, pred, qp, depth));
+            // --- Build PUs ---
+            let pu_start = pus_arena.len() as u32;
+            build_pus_into(
+                pus_arena,
+                cu_rect,
+                window,
+                part_mode,
+                pred,
+                pb_w,
+                ref_poc0,
+                ref_poc1,
+                mv_x0,
+                mv_y0,
+                mv_x1,
+                mv_y1,
+                intra_dir,
+                intra_dir_chroma,
+                pb_unit,
+            );
+
+            // --- Build TUs ---
+            let tu_start = tus_arena.len() as u32;
+            collect_tus(
+                cu_rect.x as u32,
+                cu_rect.y as u32,
+                cu_rect.w as u32,
+                0,
+                tu_info,
+                tu_w,
+                min_tu_size,
+                window,
+                tus_arena,
+            );
+
+            cus_arena.push(CodingUnit {
+                rect: visible,
+                depth,
+                qp,
+                pred,
+                pus: ArenaRange {
+                    start: pu_start,
+                    len: pus_arena.len() as u32 - pu_start,
+                },
+                tus: ArenaRange {
+                    start: tu_start,
+                    len: tus_arena.len() as u32 - tu_start,
+                },
+                bits: Some(BlockBits {
+                    total: cb_bits[cb_idx],
+                }),
+            });
         }
     }
 
-    // Total area of all CUs in this CTB (for proportional bit distribution).
-    let total_area: u32 = cu_areas.iter().sum();
-
-    for (i, params) in cu_params.iter().enumerate() {
-        let (cu_rect, visible, part_mode, pred, qp, depth) = *params;
-
-        // Distribute CTB bits proportionally to CU area (CABAC byte
-        // granularity makes this approximate).
-        let cu_bits = if total_area > 0 {
-            Some(BlockBits {
-                total: (ctb_bits as u64 * cu_areas[i] as u64 / total_area as u64) as u32,
-            })
-        } else {
-            None
-        };
-
-        // --- Build PUs ---
-        let pu_start = pus_arena.len() as u32;
-        build_pus_into(
-            pus_arena,
-            cu_rect,
-            window,
-            part_mode,
-            pred,
-            pb_w,
-            ref_poc0,
-            ref_poc1,
-            mv_x0,
-            mv_y0,
-            mv_x1,
-            mv_y1,
-            intra_dir,
-            intra_dir_chroma,
-            pb_unit,
-        );
-
-        // --- Build TUs ---
-        let tu_start = tus_arena.len() as u32;
-        collect_tus(
-            cu_rect.x as u32,
-            cu_rect.y as u32,
-            cu_rect.w as u32,
-            0,
-            tu_info,
-            tu_w,
-            min_tu_size,
-            window,
-            tus_arena,
-        );
-
-        cus_arena.push(CodingUnit {
-            rect: visible,
-            depth,
-            qp,
-            pred,
-            pus: ArenaRange {
-                start: pu_start,
-                len: pus_arena.len() as u32 - pu_start,
-            },
-            tus: ArenaRange {
-                start: tu_start,
-                len: tus_arena.len() as u32 - tu_start,
-            },
-            bits: cu_bits,
-        });
-    }
-
-    ArenaRange {
+    let cus = ArenaRange {
         start: cu_start,
         len: cus_arena.len() as u32 - cu_start,
-    }
+    };
+    (cus, all_bits)
 }
 
 /// Build PredictionUnits for a CU given its PartMode and pred type.

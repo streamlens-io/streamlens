@@ -369,6 +369,7 @@ unsafe fn build_analysis_from_avframe(
                     tile_index: 0,
                     field: false,
                     cus: ArenaRange::default(),
+                    bits_outside_cus: 0,
                 })
             }));
         }
@@ -388,7 +389,6 @@ unsafe fn build_analysis_from_avframe(
         crop_x: window.x,
         crop_y: window.y,
         superblock_size: 16,
-        cu_bits_estimated: false,
         poc,
         superblocks,
         cus,
@@ -617,6 +617,7 @@ fn build_superblock(
             start: cu_start,
             len: 1,
         },
+        bits_outside_cus: 0,
     })
 }
 

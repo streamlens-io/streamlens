@@ -5,7 +5,9 @@ mod common;
 
 use common::{decode_file, fixture};
 use streamlens_media::{open_decoder, Picture};
-use streamlens_types::analysis::{Capture, FrameAnalysis, PlanarImage, Rect, Subsampling};
+use streamlens_types::analysis::{
+    Capture, FrameAnalysis, PlanarImage, PredMode, Rect, Subsampling,
+};
 
 /// Decodes a whole fixture; pictures in the order they come out.
 fn decode_all(name: &str, stages: bool) -> Vec<Picture> {
@@ -132,6 +134,11 @@ fn assert_blocks_follow_the_crop(name: &str, original: &str, offset: (u16, u16))
                 let full_cu = f.cu_at(fx, fy).unwrap();
                 assert_eq!(cu.rect, cropped(full_cu.rect, offset, a), "{name}");
                 assert_eq!((cu.pred, cu.qp), (full_cu.pred, full_cu.qp), "{name}");
+                assert_eq!(
+                    (cu.bits.unwrap().total, sb.bits_outside_cus),
+                    (full_cu.bits.unwrap().total, full_sb.bits_outside_cus),
+                    "{name}: bits at ({x}, {y})"
+                );
 
                 let pu = a.pus_of(cu).iter().find(|b| b.rect.contains(x, y));
                 let full_pu = f.pus_of(full_cu).iter().find(|b| b.rect.contains(fx, fy));
@@ -1059,48 +1066,34 @@ fn h265_stages_unfiltered_differs_from_decoded() {
     );
 }
 
+/// The sums are in crates/core/tests/coded_bits.rs. Here: the bits belong to
+/// the right block. A skipped one has only cu_skip_flag and merge_idx, next to
+/// coded ones in the same CTU.
 #[test]
-fn h265_ctb_bits_plausible_frame0() {
-    let pictures = decode_all("hevc_8bit.265", false);
-    assert!(!pictures.is_empty());
-
-    let analysis = &pictures[0].analysis;
-
-    let nb_cus = analysis.cus.len();
-    assert!(nb_cus > 0, "no CUs in frame 0");
-
-    // >80% of CUs should have bits.total > 0 (some may be all-zero for skip CUs,
-    // but frame 0 is all-intra so almost all should have bits).
-    let nonzero_bits = analysis
-        .cus
-        .iter()
-        .filter(|cu| cu.bits.map(|b| b.total > 0).unwrap_or(false))
-        .count();
-
+fn h265_skipped_blocks_have_few_bits() {
+    let (mut skipped, mut most, mut coded, mut coded_bits) = (0, 0, 0u32, 0);
+    for picture in decode_all("hevc_8bit.265", false) {
+        let a = &picture.analysis;
+        for sb in &a.superblocks {
+            let is_mixed = a.cus_of(sb).iter().any(|cu| cu.pred != PredMode::Skip);
+            for cu in a.cus_of(sb).iter().filter(|_| is_mixed) {
+                let bits = cu.bits.unwrap().total;
+                if cu.pred == PredMode::Skip {
+                    skipped += 1;
+                    most = most.max(bits);
+                } else {
+                    coded += 1;
+                    coded_bits += bits;
+                }
+            }
+        }
+    }
+    println!("{skipped} skipped, at most {most} bits; {coded} coded, {coded_bits} bits");
+    assert!(skipped > 100 && coded > 100);
+    assert!(most <= 16, "{most} bits in a skipped block");
     assert!(
-        nonzero_bits * 100 > nb_cus * 80,
-        "only {}/{} CUs have bits.total > 0 on frame 0 (need >80%)",
-        nonzero_bits,
-        nb_cus
-    );
-
-    // sum(bits) across all CUs should be in [0.4×, 1.2×] of frame AU bits.
-    // Frame 0 of hevc_8bit.265 is the IDR; total file is ~86KB for 75 frames,
-    // IDR frames are typically 2–8× average. Use a very generous range.
-    let bits_sum: u64 = analysis
-        .cus
-        .iter()
-        .map(|cu| cu.bits.map(|b| b.total as u64).unwrap_or(0))
-        .sum();
-
-    // Total bits should be positive and within 2× of the total file size bits.
-    // (frame 0 is large, the file is 86614 bytes = 693312 bits)
-    let file_total_bits: u64 = 86614 * 8;
-    assert!(
-        bits_sum > 0 && bits_sum <= file_total_bits * 2,
-        "CTB bits sum {} is implausible (file total {} bits)",
-        bits_sum,
-        file_total_bits
+        coded_bits / coded > 30,
+        "{coded_bits} bits in {coded} blocks"
     );
 }
 

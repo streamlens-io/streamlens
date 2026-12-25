@@ -99,9 +99,9 @@ pub struct TransformUnit {
 }
 
 /// Coded bits attributed to a block, when the decoder reports it.
-/// H.264: per-MB entropy-coder position delta. H.265: CTB bits distributed
-/// to CUs by area. Neither decoder can split prediction vs transform bits,
-/// so only the total exists.
+/// How far the entropy decoder moved on in the block. CABAC packs several
+/// symbols into one bit, so a skipped block can have 0. Neither decoder can
+/// split prediction vs transform bits, so only the total exists.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BlockBits {
     pub total: u32,
@@ -150,6 +150,10 @@ pub struct SuperBlock {
     pub field: bool,
     /// Coding units, in [`FrameAnalysis::cus`].
     pub cus: ArenaRange,
+    /// Bits that belong to none of its coding units: the SAO syntax, the split
+    /// flags and the end_of_slice_segment_flag of a CTU. 0 for AVC. The bits
+    /// of coding units that the cropping window hides are not in here.
+    pub bits_outside_cus: u32,
 }
 
 /// Chroma subsampling of a planar image.
@@ -340,9 +344,6 @@ pub struct FrameAnalysis {
     pub crop_y: u32,
     /// 16 for AVC; CTU size (16/32/64) for HEVC.
     pub superblock_size: u32,
-    /// The decoder reports bits per superblock only: [`CodingUnit::bits`]
-    /// is a share of them by area, not a measurement.
-    pub cu_bits_estimated: bool,
     pub poc: i32,
     /// Row-major grid of the superblocks that the cropped picture shows.
     pub superblocks: Vec<SuperBlock>,
@@ -471,7 +472,6 @@ mod tests {
             crop_x: 6,
             crop_y: 3,
             superblock_size: 16,
-            cu_bits_estimated: true,
             poc: 0,
             superblocks: Vec::new(),
             cus: Vec::new(),

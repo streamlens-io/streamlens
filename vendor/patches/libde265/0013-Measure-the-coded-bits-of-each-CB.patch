@@ -1,0 +1,239 @@
+From 4249e8e7394965faa8f3c0f71b9d2d30e7ebb85e Mon Sep 17 00:00:00 2001
+From: Axel Tobieson <ax2070to-s@student.lu.se>
+Date: Fri, 25 Dec 2026 14:24:29 +0100
+Subject: [PATCH] Measure the coded bits of each CB
+
+The bits of a CTB were whole bytes, and a CB had none. Read the exact
+position of the CABAC decoder around coding_unit() and the CTU instead,
+and add a getter for the bits per CB.
+---
+ libde265/cabac.h            |  6 ++++++
+ libde265/de265_internals.cc | 14 ++++++++++++++
+ libde265/de265_internals.h  | 13 +++++++++++--
+ libde265/image.cc           | 10 +++++++---
+ libde265/image.h            | 12 +++++++++++-
+ libde265/slice.cc           | 32 +++++++++++++++++++++-----------
+ 6 files changed, 70 insertions(+), 17 deletions(-)
+
+diff --git a/libde265/cabac.h b/libde265/cabac.h
+index f98a372..f5f6ac2 100644
+--- a/libde265/cabac.h
++++ b/libde265/cabac.h
+@@ -40,6 +40,12 @@ public:
+   int  decode_TR_bypass(int cRiceParam, int cTRMax);
+   uint32_t  decode_EGk_bypass(int k);
+ 
++  // Bits that the decoded symbols took since init() and init_CABAC(). The two
++  // bytes that init_CABAC() reads are not counted: they give 0.
++  int64_t bits_consumed() const {
++    return static_cast<int64_t>(bitstream_curr - bitstream_start) * 8 + bits_needed - 8;
++  }
++
+   uint8_t* bitstream_start = nullptr;
+   uint8_t* bitstream_curr = nullptr;
+   uint8_t* bitstream_end = nullptr;
+diff --git a/libde265/de265_internals.cc b/libde265/de265_internals.cc
+index 70bdf0b..d6b7e16 100644
+--- a/libde265/de265_internals.cc
++++ b/libde265/de265_internals.cc
+@@ -190,6 +190,20 @@ LIBDE265_API void de265_internals_get_CTB_bits(const struct de265_image* img,
+ }
+ 
+ 
++LIBDE265_API void de265_internals_get_CB_bits(const struct de265_image* img,
++                                              uint32_t* out)
++{
++  int w = 0, h = 0, log2 = 0;
++  img->internals_get_CB_Info_Layout(&w, &h, &log2);
++  size_t bytes = static_cast<size_t>(w) * h * sizeof(uint32_t);
++  if (img->cb_bits) {
++    memcpy(out, img->cb_bits, bytes);
++  } else {
++    memset(out, 0, bytes);
++  }
++}
++
++
+ LIBDE265_API int de265_internals_get_image_poc(const struct de265_image* img)
+ {
+   return img->PicOrderCntVal;
+diff --git a/libde265/de265_internals.h b/libde265/de265_internals.h
+index d21be87..c42c6e9 100644
+--- a/libde265/de265_internals.h
++++ b/libde265/de265_internals.h
+@@ -149,14 +149,23 @@ LIBDE265_API void de265_internals_get_intraDir_info(const struct de265_image* im
+                                                     uint8_t* intraDirChroma);
+ 
+ /*
+- * Per-CTB approximate coded bit count.
++ * Per-CTB coded bit count: how far the CABAC decoder moved on, to the bit.
++ * Includes the end_of_slice_segment_flag of the CTU.
+  * Same grid layout as get_CTB_Info_Layout (widthInUnits * heightInUnits uint32_t elements).
+- * Filled from CABAC byte-position deltas around each CTU (~8-bit granularity).
+  * out must hold widthInUnits * heightInUnits elements.
+  */
+ LIBDE265_API void de265_internals_get_CTB_bits(const struct de265_image* img,
+                                                uint32_t* out);
+ 
++/*
++ * Per-CB coded bit count of coding_unit(), measured like the CTB bits. The
++ * split flags and the SAO syntax belong to no CB.
++ * Same grid layout as get_CB_Info_Layout; valid at the top-left unit of each
++ * CB, 0 elsewhere. out must hold widthInUnits * heightInUnits elements.
++ */
++LIBDE265_API void de265_internals_get_CB_bits(const struct de265_image* img,
++                                              uint32_t* out);
++
+ /*
+  * Picture Order Count value for this image (PicOrderCntVal).
+  */
+diff --git a/libde265/image.cc b/libde265/image.cc
+index 58d9cae..55e393b 100644
+--- a/libde265/image.cc
++++ b/libde265/image.cc
+@@ -264,12 +264,14 @@ void de265_image::alloc_internals_planes(bool save_prediction, bool save_residua
+     if (tr_coeff[c]) memset(tr_coeff[c], 0, bytes);
+   }
+ 
+-  // CTB bits array: one uint32_t per CTB.
++  // Bits arrays: one uint32_t per CTB, and one per minimum-size CB.
+   if (save_ctb_bits) {
+     size_t n = static_cast<size_t>(ctb_info.data_size);
+     ctb_bits = new uint32_t[n]();  // zero-initialized
++    cb_bits  = new uint32_t[cb_info.data_size]();
+   } else {
+     ctb_bits = nullptr;
++    cb_bits  = nullptr;
+   }
+ }
+ 
+@@ -304,7 +306,9 @@ void de265_image::release_internals_planes()
+     pixels_confwin_unfiltered[c] = nullptr;
+   }
+   delete[] ctb_bits;
++  delete[] cb_bits;
+   ctb_bits = nullptr;
++  cb_bits  = nullptr;
+ }
+ 
+ 
+@@ -556,14 +560,14 @@ de265_error de265_image::alloc_image(int w,int h, enum de265_chroma c,
+       }
+   }
+ 
+-  // Allocate internals analytics data. CTB bit counts are a few KB and
++  // Allocate internals analytics data. The bit counts are small and
+   // always tracked; the stage planes only when requested (frame-sized).
+   if (decctx) {
+     alloc_internals_planes(decctx->param_internals_save_prediction,
+                            decctx->param_internals_save_residual,
+                            decctx->param_internals_save_tr_coeff,
+                            decctx->param_internals_save_unfiltered,
+-                           true /* CTB bits: always */);
++                           true /* bits: always */);
+   }
+ 
+   return DE265_OK;
+diff --git a/libde265/image.h b/libde265/image.h
+index 67e8eb8..3a06d3a 100644
+--- a/libde265/image.h
++++ b/libde265/image.h
+@@ -367,9 +367,11 @@ public:
+   uint8_t* pixels_unfiltered[3]         = { nullptr, nullptr, nullptr };
+   uint8_t* pixels_confwin_unfiltered[3] = { nullptr, nullptr, nullptr };
+ 
+-  // Per-CTB coded bit counts (CABAC byte-delta × 8); same grid as ctb_info.
++  // Coded bits per CTB (same grid as ctb_info) and per CB (same grid as
++  // cb_info, at the top-left position of the CB only).
+   // nullptr when not requested.
+   uint32_t* ctb_bits = nullptr;
++  uint32_t* cb_bits  = nullptr;
+ 
+   // --- decoding info ---
+ 
+@@ -575,6 +577,14 @@ public:
+     return cb_info[ xCb + yCb*cb_info.width_in_units ].log2CbSize;
+   }
+ 
++  void set_cb_bits(int x0, int y0, uint32_t bits)
++  {
++    if (cb_bits) {
++      cb_bits[(x0 >> cb_info.log2unitSize) +
++              (y0 >> cb_info.log2unitSize) * cb_info.width_in_units] = bits;
++    }
++  }
++
+   void set_PartMode(int x,int y, PartMode mode)
+   {
+     cb_info.get(x,y).PartMode = mode;
+diff --git a/libde265/slice.cc b/libde265/slice.cc
+index aaab464..90f1e4f 100644
+--- a/libde265/slice.cc
++++ b/libde265/slice.cc
+@@ -49,6 +49,15 @@ extern bool read_short_term_ref_pic_set(error_queue* errqueue,
+ 
+ void read_coding_tree_unit(thread_context* tctx);
+ 
++// The position goes backwards at the end of a truncated bitstream, where the
++// decoder continues with zeros.
++static uint32_t coded_bits_since(const thread_context* tctx, int64_t before)
++{
++  const int64_t bits = tctx->cabac_decoder.bits_consumed() - before;
++  return bits > 0 ? static_cast<uint32_t>(bits) : 0;
++}
++
++
+ void read_coding_quadtree(thread_context* tctx,
+                           int xCtb, int yCtb,
+                           int Log2CtbSizeY,
+@@ -4739,7 +4748,11 @@ void read_coding_quadtree(thread_context* tctx,
+ 
+     img->set_ctDepth(x0, y0, log2CbSize, ctDepth);
+ 
++    const int64_t bits_before = tctx->cabac_decoder.bits_consumed();
++
+     read_coding_unit(tctx, x0, y0, log2CbSize, ctDepth);
++
++    img->set_cb_bits(x0, y0, coded_bits_since(tctx, bits_before));
+   }
+ 
+   logtrace(LogSlice, "-\n");
+@@ -4837,20 +4850,10 @@ enum DecodeResult decode_substream(thread_context* tctx,
+       return Decode_Error;
+     }
+ 
+-    // record CABAC byte position before decoding this CTU
+-    const uint8_t* cabac_before = tctx->cabac_decoder.bitstream_curr;
++    const int64_t ctb_bits_before = tctx->cabac_decoder.bits_consumed();
+ 
+     read_coding_tree_unit(tctx);
+ 
+-    // store CTB bit count (byte delta × 8, ~8-bit CABAC granularity)
+-    if (tctx->img->ctb_bits) {
+-      const uint8_t* cabac_after = tctx->cabac_decoder.bitstream_curr;
+-      ptrdiff_t byte_delta = cabac_after - cabac_before;
+-      if (byte_delta < 0) byte_delta = 0; // paranoia: byte position should not go backwards
+-      uint32_t bits = static_cast<uint32_t>(byte_delta) * 8;
+-      tctx->img->ctb_bits[ctbx + ctby * ctbW] = bits;
+-    }
+-
+ 
+     // save CABAC-model for WPP (except in last CTB row)
+ 
+@@ -4881,6 +4884,13 @@ enum DecodeResult decode_substream(thread_context* tctx,
+     // end of slice segment ?
+ 
+     int end_of_slice_segment_flag = tctx->cabac_decoder.decode_term_bit();
++
++    // The CTB includes its end_of_slice_segment_flag, so that the CTBs of a
++    // substream add up to its length.
++    if (tctx->img->ctb_bits) {
++      tctx->img->ctb_bits[ctbx + ctby * ctbW] = coded_bits_since(tctx, ctb_bits_before);
++    }
++
+     //printf("end-of-slice flag: %d\n", end_of_slice_segment_flag);
+ 
+     if (end_of_slice_segment_flag) {
+-- 
+2.39.5 (Apple Git-154)
+

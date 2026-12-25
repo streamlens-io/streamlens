@@ -2,7 +2,7 @@
 
 use iced::widget::{column, container, row, scrollable, text};
 use iced::{Element, Fill};
-use streamlens_types::{FrameAnalysis, Sao};
+use streamlens_types::{Codec, FrameAnalysis, Sao};
 
 use super::pred_mode_color;
 use crate::app::Message;
@@ -54,6 +54,12 @@ pub fn view<'a>(
         ),
     ]
     .spacing(4);
+    if a.codec == Codec::H265 {
+        col = col.push(theme::kv(
+            "SAO + splits",
+            format!("{} bits", sb.bits_outside_cus),
+        ));
+    }
     if let Some(edges) = a.edge_strengths_at(x, y) {
         col = col.push(theme::kv(
             "Deblock 4×4",
@@ -88,14 +94,7 @@ pub fn view<'a>(
     ));
     col = col.push(theme::kv("QP", cu.qp.to_string()));
     if let Some(bits) = cu.bits {
-        col = col.push(theme::kv(
-            "Bits",
-            if a.cu_bits_estimated {
-                format!("~{} ({unit} share by area)", bits.total)
-            } else {
-                bits.total.to_string()
-            },
-        ));
+        col = col.push(theme::kv("Bits", bits.total.to_string()));
     }
 
     col = col.push(coefficients);
