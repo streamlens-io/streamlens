@@ -57,7 +57,7 @@ pub enum PredMode {
 }
 
 /// Inter prediction info of one prediction unit.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct InterInfo {
     /// Per reference list; `None` when the list is unused.
     pub mv: [Option<MotionVector>; 2],
@@ -78,14 +78,14 @@ pub struct IntraInfo {
     pub chroma_mode: u8,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct PredictionUnit {
     pub rect: Rect,
     pub inter: Option<InterInfo>,
     pub intra: Option<IntraInfo>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct TransformUnit {
     pub rect: Rect,
     /// Width and height of the whole block; `rect` is smaller where the
@@ -125,7 +125,7 @@ impl ArenaRange {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct CodingUnit {
     pub rect: Rect,
     /// Quadtree depth (0 for AVC macroblocks).

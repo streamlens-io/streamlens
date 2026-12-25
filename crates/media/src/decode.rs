@@ -1,6 +1,8 @@
 //! The analysis decoders behind one interface.
 
-use streamlens_types::{Capture, Codec, FrameAnalysis, PlanarImage};
+use streamlens_types::{
+    Capture, Codec, CodingUnit, FrameAnalysis, PlanarImage, PredictionUnit, TransformUnit,
+};
 
 use crate::Error;
 
@@ -10,6 +12,24 @@ pub struct Picture {
     pub tag: u32,
     pub image: PlanarImage,
     pub analysis: FrameAnalysis,
+}
+
+/// The block lists of a [`FrameAnalysis`] while a decoder fills them. It
+/// uses them again for each picture, and the picture gets a copy of the exact
+/// size: hundreds of them stay in memory.
+#[derive(Default)]
+pub(crate) struct Arenas {
+    pub cus: Vec<CodingUnit>,
+    pub pus: Vec<PredictionUnit>,
+    pub tus: Vec<TransformUnit>,
+}
+
+impl Arenas {
+    pub fn clear(&mut self) {
+        self.cus.clear();
+        self.pus.clear();
+        self.tus.clear();
+    }
 }
 
 /// An analysis decoder, fed Annex B access units in decode order.

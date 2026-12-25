@@ -33,6 +33,39 @@ pub struct DecodedFrame {
     pub analysis: Arc<FrameAnalysis>,
 }
 
+impl DecodedFrame {
+    /// Memory of the samples and of the analysis.
+    pub fn bytes(&self) -> usize {
+        let samples = |image: &PlanarImage| image.planes.iter().map(Vec::len).sum::<usize>();
+        let a = &*self.analysis;
+        let blocks = size_of_val(&a.superblocks[..])
+            + size_of_val(&a.cus[..])
+            + size_of_val(&a.pus[..])
+            + size_of_val(&a.tus[..]);
+        let stages = [&a.stages.predicted, &a.stages.unfiltered]
+            .into_iter()
+            .flatten()
+            .map(|i| samples(i))
+            .sum::<usize>();
+        let residual = a.stages.residual.iter().flat_map(|r| &r.planes);
+        let coefficients = a.coefficients.iter().flatten().map(|p| {
+            size_of_val(&p.row_starts[..])
+                + size_of_val(&p.columns[..])
+                + size_of_val(&p.values[..])
+        });
+        let loop_filter = a
+            .loop_filter
+            .iter()
+            .map(|f| f.edge_strengths.len() + size_of_val(&f.sao[..]));
+        samples(&self.image)
+            + blocks
+            + stages
+            + residual.map(|p| size_of_val(&p[..])).sum::<usize>()
+            + coefficients.sum::<usize>()
+            + loop_filter.sum::<usize>()
+    }
+}
+
 /// Decodes frames of an indexed stream on demand.
 pub struct DecodeService {
     index: IndexHandle,
@@ -61,6 +94,11 @@ pub enum Pumped {
 /// waiting for output. Covers the reorder delay plus FFmpeg's frame-thread
 /// delay (one frame per thread, at most 16 threads by default).
 pub(crate) const REORDER_AHEAD: u32 = 48;
+
+/// How many outputs (a picture and an acknowledgement per access unit) can
+/// wait for the caller before the decoder thread stops. A 4K picture takes
+/// about 15 MB, and a paused sweep does not collect any.
+const WAITING_OUTPUT: usize = 16;
 
 enum Input {
     /// Decode every access unit up to and including this decode index.
@@ -173,6 +211,11 @@ impl DecodeService {
             self.capture = capture;
             self.live = None;
         }
+    }
+
+    /// Frees the decoder until the next pump.
+    pub fn stop(&mut self) {
+        self.live = None;
     }
 
     pub fn capture(&self) -> Capture {
@@ -303,7 +346,7 @@ impl DecodeService {
     fn start_at(&mut self, keyframe: u32) -> Result<LiveDecoder, Error> {
         let decoder = streamlens_media::open_decoder(self.codec, self.capture)?;
         let (input, input_rx) = mpsc::channel();
-        let (output_tx, output) = mpsc::channel();
+        let (output_tx, output) = mpsc::sync_channel(WAITING_OUTPUT);
         let cancel = Arc::new(AtomicBool::new(false));
         let thread = DecoderThread {
             decoder,
@@ -347,7 +390,7 @@ struct DecoderThread {
 impl DecoderThread {
     /// Reads and decodes access units in order as far as requested, and
     /// reports every picture, then an acknowledgement per access unit.
-    fn run(mut self, input: mpsc::Receiver<Input>, output: mpsc::Sender<Output>) {
+    fn run(mut self, input: mpsc::Receiver<Input>, output: mpsc::SyncSender<Output>) {
         // A cancelled predecessor releases the reader at its next AU.
         let reader = self.reader.clone();
         let mut guard = reader.lock().unwrap_or_else(|e| e.into_inner());
@@ -412,7 +455,7 @@ impl DecoderThread {
 }
 
 /// Sends the pictures as frames; false when the receiver is gone.
-fn send_pictures(output: &mpsc::Sender<Output>, pictures: &mut Vec<Picture>) -> bool {
+fn send_pictures(output: &mpsc::SyncSender<Output>, pictures: &mut Vec<Picture>) -> bool {
     pictures.drain(..).all(|p| {
         output
             .send(Output::Frame(DecodedFrame {

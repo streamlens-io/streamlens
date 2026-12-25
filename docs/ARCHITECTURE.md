@@ -156,8 +156,9 @@ decoder uses auto frame threading (4K ≈ 1.8 ms/frame vs 9.8 single-threaded).
   playback can hide long decodes in idle gaps. A picture the decoder drops
   (e.g. an open-GOP leading picture after a fresh start) is just missing;
   a target that never comes out is detected by draining the decoder.
-- `cache.rs` — the decoded frames in a window around the playhead: N ahead
-  and M behind in decode order (Settings dialog; default 128/64).
+- `cache.rs` — the decoded frames around the playhead, up to a memory limit
+  (Settings dialog; default 2 GB). The farthest frames are dropped first;
+  what playback still needs is never dropped.
 - `playback.rs` — the paced **playback engine** used by both the app worker
   and the benchmarks: waits between frames as long as their timestamps say
   (the SPS frame rate counts only for streams without timestamps),
@@ -169,7 +170,7 @@ decoder uses auto frame threading (4K ≈ 1.8 ms/frame vs 9.8 single-threaded).
   `tests/playback_smoothness.rs` and `examples/play_bench.rs`.
 - `session.rs` — ties index + decode + cache; the worker-facing API
   (`open_progressive()`, `frame()`, `headers()`, `set_capture()`,
-  `set_window()`, `share()` for the sweep).
+  `set_memory_limit()`, `share()` for the sweep).
 - `sweep.rs` — background pass that decodes every frame for the bits chart
   and PSNR; it shares the session's index and follows it while it grows.
 - `checks.rs` — problems that only the whole stream shows: gaps in the

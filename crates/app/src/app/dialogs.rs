@@ -4,7 +4,7 @@ use iced::widget::{
     button, center, column, container, mouse_area, opaque, row, slider, stack, text, text_input,
 };
 use iced::{Color, Element, Length, Theme};
-use streamlens_core::{estimated_frame_bytes, CacheWindow};
+use streamlens_core::estimated_frame_bytes;
 use streamlens_types::Capture;
 
 use crate::theme;
@@ -22,59 +22,45 @@ impl App {
         base: Element<'a, Message>,
     ) -> Element<'a, Message> {
         let s = &self.settings;
-        let window = s.window();
-        let slider_row = |label: &'a str, value: u32, min: u32, msg: fn(u32) -> Message| {
+        let estimate = self.index.as_ref().map(|index| {
+            let frames = |stages| {
+                let capture = Capture {
+                    stages,
+                    ..Default::default()
+                };
+                s.memory_limit() / estimated_frame_bytes(index, capture).max(1)
+            };
+            text(format!(
+                "≈ {} frames of this stream, ≈ {} with a stage view",
+                frames(false),
+                frames(true),
+            ))
+            .size(11)
+            .color(theme::DIM)
+        });
+
+        let content = column![
+            text("Settings").size(16),
+            theme::section("Memory for decoded frames"),
+            text(
+                "Frames around the shown one stay in memory, so that you can step to \
+                 them without a wait. Playback keeps the few frames that it needs, also \
+                 above this limit."
+            )
+            .size(11)
+            .color(theme::DIM),
             row![
-                text(label).size(12).width(110),
-                slider(min..=CacheWindow::MAX, value, msg)
-                    .step(16u32)
-                    .on_release(Message::ApplyWindow)
+                slider(1..=16, s.frame_memory_gb, Message::SetFrameMemory)
+                    .on_release(Message::ApplyFrameMemory)
                     .width(Length::Fill),
-                text(value.to_string())
+                text(format!("{} GB", s.frame_memory_gb))
                     .size(12)
                     .font(iced::Font::MONOSPACE)
                     .width(48),
             ]
             .spacing(10)
-            .align_y(iced::Alignment::Center)
-        };
-
-        let frames = (window.ahead + window.behind + 1) as usize;
-        let megabytes = |index, stages| {
-            let capture = Capture {
-                stages,
-                ..Default::default()
-            };
-            (frames * estimated_frame_bytes(index, capture)) >> 20
-        };
-        let estimate = match &self.index {
-            Some(index) => format!(
-                "≈ {} MB for this stream, ≈ {} MB with stage planes",
-                megabytes(index, false),
-                megabytes(index, true),
-            ),
-            None => "open a stream to see the memory estimate".into(),
-        };
-
-        let content = column![
-            text("Settings").size(16),
-            theme::section("Decoded frame window"),
-            text(format!(
-                "Decoded frames kept in memory around the shown frame, in decode \
-                 order. Ahead is at least {}: the decoder outputs frames up to that \
-                 far past the shown one.",
-                CacheWindow::MIN_AHEAD
-            ))
-            .size(11)
-            .color(theme::DIM),
-            slider_row(
-                "Frames ahead",
-                window.ahead,
-                CacheWindow::MIN_AHEAD,
-                Message::SetFramesAhead
-            ),
-            slider_row("Frames behind", window.behind, 0, Message::SetFramesBehind),
-            text(estimate).size(11).color(theme::DIM),
+            .align_y(iced::Alignment::Center),
+            estimate,
             row![
                 iced::widget::space::horizontal(),
                 button(text("Close").size(12)).on_press(Message::ToggleSettings)

@@ -1,81 +1,73 @@
 //! Decoded frames kept around the playhead, keyed by decode index.
 //!
-//! The cache holds a window of decode indices around the pivot (the last
-//! explicitly requested frame — the playhead): `behind` frames before it and
-//! `ahead` after it. Everything outside is dropped. Recency is the wrong
-//! signal here: during playback the just-played frame is the most recently
-//! touched while the prefetched frames ahead of the playhead are the oldest,
-//! so LRU evicts exactly the frames that are about to be displayed.
+//! The cache fills up to a memory limit, then drops the frames farthest from
+//! the pivot (the last explicitly requested frame — the playhead). Recency is
+//! the wrong signal here: during playback the just-played frame is the most
+//! recently touched while the prefetched frames ahead of the playhead are the
+//! oldest, so LRU evicts exactly the frames that are about to be displayed.
+//!
+//! What playback still needs is never dropped, not even above the limit:
+//! those frames would be decoded again at once.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::decode::{DecodedFrame, REORDER_AHEAD};
 
-/// How many decoded frames stay in memory around the playhead, in decode
-/// order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CacheWindow {
-    pub ahead: u32,
-    pub behind: u32,
-}
+/// Default memory limit of the decoded frames.
+pub const DEFAULT_MEMORY_LIMIT: usize = 2 << 30;
 
-impl CacheWindow {
-    /// The decoder emits frames up to [`REORDER_AHEAD`] past the requested
-    /// one; a smaller window would drop frames it just decoded. Playback
-    /// warms ahead within the margin above that.
-    pub const MIN_AHEAD: u32 = REORDER_AHEAD + 16;
-    pub const MAX: u32 = 1024;
-
-    pub fn new(ahead: u32, behind: u32) -> Self {
-        Self {
-            ahead: ahead.clamp(Self::MIN_AHEAD, Self::MAX),
-            behind: behind.min(Self::MAX),
-        }
-    }
-
-    fn contains(&self, pivot: u32, k: u32) -> bool {
-        k <= pivot.saturating_add(self.ahead) && k.saturating_add(self.behind) >= pivot
-    }
-}
-
-impl Default for CacheWindow {
-    fn default() -> Self {
-        Self::new(128, 64)
-    }
-}
+/// A decoded frame waits for its display behind at most this many frames
+/// that follow it in decode order: the largest picture buffer of both codecs
+/// (H.264 A.3.1, H.265 A.4.2).
+const KEEP_BEHIND: u32 = 16;
 
 pub struct FrameCache {
-    frames: HashMap<u32, Arc<DecodedFrame>>,
+    frames: BTreeMap<u32, Arc<DecodedFrame>>,
+    /// Memory of `frames`.
+    bytes: usize,
+    limit: usize,
+    keep_behind: u32,
     /// Decode index of the last explicitly requested frame.
     pivot: u32,
-    window: CacheWindow,
 }
 
 impl FrameCache {
-    pub fn new(window: CacheWindow) -> Self {
+    pub fn new(limit: usize) -> Self {
         Self {
-            frames: HashMap::new(),
+            frames: BTreeMap::new(),
+            bytes: 0,
+            limit,
+            keep_behind: KEEP_BEHIND,
             pivot: 0,
-            window,
         }
     }
 
-    /// Marks the user-facing position. Frames now outside the window are
-    /// dropped at the next insert: this runs on the frame-delivery path,
-    /// where freeing a 4K frame measurably delays emission (p99 +3 ms at
-    /// 4K30), while inserts happen in the decode-ahead gaps.
+    /// For requests in decode order only: keeps nothing behind the pivot.
+    pub fn sequential() -> Self {
+        Self {
+            keep_behind: 0,
+            ..Self::new(0)
+        }
+    }
+
+    /// Marks the user-facing position. Frames are dropped at the next
+    /// insert: this runs on the frame-delivery path, where freeing a 4K frame
+    /// measurably delays emission (p99 +3 ms at 4K30), while inserts happen
+    /// in the decode-ahead gaps.
     pub fn set_pivot(&mut self, decode_index: u32) {
         self.pivot = decode_index;
     }
 
-    pub fn window(&self) -> CacheWindow {
-        self.window
+    pub fn set_limit(&mut self, limit: usize) {
+        self.limit = limit;
+        self.evict();
     }
 
-    pub fn set_window(&mut self, window: CacheWindow) {
-        self.window = window;
-        self.evict();
+    /// How many frames playback decodes ahead: up to a third of what fits.
+    pub fn warm_ahead(&self) -> u32 {
+        let fitting = (self.limit * self.frames.len()).checked_div(self.bytes);
+        (fitting.unwrap_or(0) / 3).clamp(8, 64) as u32
     }
 
     pub fn get(&self, decode_index: u32) -> Option<Arc<DecodedFrame>> {
@@ -88,21 +80,39 @@ impl FrameCache {
 
     pub fn clear(&mut self) {
         self.frames.clear();
+        self.bytes = 0;
     }
 
-    /// Stores a frame if it lies inside the window, and drops the frames
-    /// that fell out of it.
+    /// Stores a frame, and drops the farthest ones above the limit.
     pub fn insert(&mut self, frame: DecodedFrame) {
-        let key = frame.decode_index;
-        if self.window.contains(self.pivot, key) {
-            self.frames.insert(key, Arc::new(frame));
+        self.bytes += frame.bytes();
+        if let Some(old) = self.frames.insert(frame.decode_index, Arc::new(frame)) {
+            self.bytes -= old.bytes();
         }
         self.evict();
     }
 
     fn evict(&mut self) {
-        let (pivot, window) = (self.pivot, self.window);
-        self.frames.retain(|&k, _| window.contains(pivot, k));
+        // The decoder emits frames up to REORDER_AHEAD past the warmed one.
+        let keep_ahead = self.warm_ahead() + REORDER_AHEAD;
+        while self.bytes > self.limit {
+            let Some((&first, &last)) = self.frames.keys().next().zip(self.frames.keys().last())
+            else {
+                return;
+            };
+            let behind = self.pivot.saturating_sub(first);
+            let ahead = last.saturating_sub(self.pivot);
+            let farthest = if ahead > keep_ahead && ahead > behind {
+                last
+            } else if behind > self.keep_behind {
+                first
+            } else {
+                return;
+            };
+            if let Some(frame) = self.frames.remove(&farthest) {
+                self.bytes -= frame.bytes();
+            }
+        }
     }
 }
 
@@ -111,7 +121,7 @@ mod tests {
     use super::*;
     use streamlens_types::{Codec, FrameAnalysis, PlanarImage, StagePlanes, Subsampling};
 
-    fn frame(idx: u32) -> DecodedFrame {
+    fn frame(idx: u32, bytes: usize) -> DecodedFrame {
         DecodedFrame {
             decode_index: idx,
             image: PlanarImage {
@@ -119,7 +129,7 @@ mod tests {
                 height: 0,
                 bit_depth: 8,
                 subsampling: Subsampling::Cs420,
-                planes: Vec::new(),
+                planes: vec![vec![0; bytes]],
             },
             analysis: Arc::new(FrameAnalysis {
                 codec: Codec::H264,
@@ -141,34 +151,51 @@ mod tests {
         }
     }
 
-    #[test]
-    fn keeps_only_the_window_around_the_pivot() {
-        let window = CacheWindow::new(64, 2);
-        let mut cache = FrameCache::new(window);
-        cache.set_pivot(10);
-        for i in 0..100 {
-            cache.insert(frame(i));
-        }
-        let kept: Vec<u32> = (0..100).filter(|&i| cache.contains(i)).collect();
-        assert_eq!(kept, (8..=74).collect::<Vec<_>>());
+    fn kept(cache: &FrameCache) -> Vec<u32> {
+        cache.frames.keys().copied().collect()
     }
 
     #[test]
-    fn moving_the_pivot_drops_frames_left_behind() {
-        let mut cache = FrameCache::new(CacheWindow::new(64, 1));
-        cache.set_pivot(0);
-        for i in 0..10 {
-            cache.insert(frame(i));
+    fn drops_the_farthest_frames_above_the_limit() {
+        let mut cache = FrameCache::new(1000);
+        for i in 0..150 {
+            cache.set_pivot(i);
+            cache.insert(frame(i, 10));
         }
-        cache.set_pivot(5);
-        cache.insert(frame(10));
-        assert!(!cache.contains(3));
-        assert!(cache.contains(4) && cache.contains(10));
+        assert_eq!(kept(&cache), (50..150).collect::<Vec<_>>());
+
+        // After a jump back, the frames far ahead go first.
+        cache.set_pivot(20);
+        cache.insert(frame(20, 10));
+        let ahead: Vec<u32> = (50..149).collect();
+        assert_eq!(kept(&cache), [vec![20], ahead].concat());
     }
 
     #[test]
-    fn window_is_clamped() {
-        assert_eq!(CacheWindow::new(1, 5000).ahead, CacheWindow::MIN_AHEAD);
-        assert_eq!(CacheWindow::new(1, 5000).behind, CacheWindow::MAX);
+    fn keeps_what_playback_needs_above_the_limit() {
+        let mut cache = FrameCache::new(1);
+        cache.set_pivot(20);
+        for i in 0..50 {
+            cache.insert(frame(i, 10));
+        }
+        assert_eq!(kept(&cache), (4..50).collect::<Vec<_>>());
+        assert_eq!(cache.warm_ahead(), 8);
+
+        let mut cache = FrameCache::sequential();
+        cache.set_pivot(20);
+        for i in 0..50 {
+            cache.insert(frame(i, 10));
+        }
+        assert_eq!(kept(&cache), (20..50).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_frame_again_does_not_count_twice() {
+        let mut cache = FrameCache::new(100);
+        cache.insert(frame(0, 10));
+        cache.insert(frame(0, 30));
+        assert_eq!(cache.bytes, 30);
+        cache.clear();
+        assert_eq!(cache.bytes, 0);
     }
 }

@@ -244,10 +244,10 @@ pub enum Message {
     ReferenceChosen(Option<PathBuf>),
     /// Opens the settings dialog, or closes and saves it.
     ToggleSettings,
-    SetFramesAhead(u32),
-    SetFramesBehind(u32),
-    /// Sends the edited frame window to the worker (slider released).
-    ApplyWindow,
+    /// Memory for decoded frames, in GB.
+    SetFrameMemory(u32),
+    /// Sends the edited memory limit to the worker (slider released).
+    ApplyFrameMemory,
     /// Opens or closes the "Open URL" dialog.
     ToggleUrlDialog,
     UrlInput(String),

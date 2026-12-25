@@ -323,3 +323,24 @@ fn plays_over_missing_pictures() {
     // Windows refuses while the decoder thread has the file open.
     std::fs::remove_file(&path).ok();
 }
+
+/// A frame that is decoded before its display must stay in the cache until
+/// then: to decode it again, the decoder has to restart at the keyframe. (The
+/// H.264 decoder outputs in decode order, the H.265 one in display order.)
+#[test]
+fn keeps_the_decoded_frames_that_are_still_to_be_displayed() {
+    let mut session = Session::open(fixture("h264_prog.mp4"), |_| {}).unwrap();
+    session.set_memory_limit(0);
+    let index = session.index();
+    let (mut last, mut waited) = (0, 0);
+    for display in 0..index.frames.len() as u32 {
+        let decode = index.decode_for_display(display).unwrap();
+        if decode < last {
+            assert!(session.is_cached(decode), "frame {decode}");
+            waited += 1;
+        }
+        session.frame(decode).unwrap();
+        last = last.max(decode);
+    }
+    assert!(waited > 0, "no reordered frames");
+}
