@@ -575,7 +575,11 @@ impl App {
                 }
                 self.psnr_series.resize(self.sweep.len(), None);
                 self.bits_series.resize(self.sweep.len(), None);
-                for (decode_idx, sf) in batch {
+                for d in batch.problems.items {
+                    self.problems
+                        .add_once(d.severity, &d.message, d.decode_index);
+                }
+                for (decode_idx, sf) in batch.frames {
                     let i = decode_idx as usize;
                     if i < self.sweep.len() {
                         self.psnr_series[i] = sf.psnr_y;

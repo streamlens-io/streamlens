@@ -51,9 +51,27 @@ impl State {
         self.read = index.diagnostics.len();
     }
 
-    pub fn add(&mut self, severity: Severity, message: &str, decode_index: u32) {
+    fn add(&mut self, severity: Severity, message: &str, decode_index: u32) {
+        let i = self.group(severity, message);
+        self.groups[i].count += 1;
+        self.groups[i].frames.insert(decode_index);
+        if severity > Severity::Info {
+            self.marked.insert(decode_index);
+        }
+    }
+
+    /// [`Self::add`] for the sweep, which can go over the stream again.
+    pub fn add_once(&mut self, severity: Severity, message: &str, decode_index: u32) {
+        let i = self.group(severity, message);
+        if !self.groups[i].frames.contains(&decode_index) {
+            self.add(severity, message, decode_index);
+        }
+    }
+
+    /// Position of the row for problems like this one.
+    fn group(&mut self, severity: Severity, message: &str) -> usize {
         let kind = message.replace(|c: char| c.is_ascii_digit(), "");
-        let i = *self.known.entry((severity, kind)).or_insert_with(|| {
+        *self.known.entry((severity, kind)).or_insert_with(|| {
             self.groups.push(Group {
                 severity,
                 message: message.into(),
@@ -61,12 +79,7 @@ impl State {
                 frames: BTreeSet::new(),
             });
             self.groups.len() - 1
-        });
-        self.groups[i].count += 1;
-        self.groups[i].frames.insert(decode_index);
-        if severity > Severity::Info {
-            self.marked.insert(decode_index);
-        }
+        })
     }
 
     /// Problems that are errors or warnings.
@@ -150,6 +163,7 @@ mod tests {
         state.add(Severity::Error, "ended at bit 230", 9);
         state.add(Severity::Error, "ended at bit 230", 9);
         state.add(Severity::Info, "ended at bit 1", 5);
+        state.add_once(Severity::Error, "ended at bit 8", 3);
         assert_eq!(state.groups.len(), 2);
         assert_eq!(state.count(), 3);
         assert!(state.marked().iter().eq(&[3, 9]));

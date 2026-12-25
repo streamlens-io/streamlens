@@ -1,0 +1,151 @@
+//! Checks over the frames of the whole stream.
+
+use streamlens_syntax::diag::{Diagnostics, Severity};
+use streamlens_types::FrameRecord;
+
+use crate::chunked::Chunked;
+use crate::index::StreamIndex;
+use crate::Error;
+
+/// Rounding of the timestamps in the container (MKV: 1 ms).
+const ROUNDING_NS: i64 = 1_100_000;
+
+/// Compares the timestamps, in display order, with each other and with the
+/// frame rate in the parameter sets.
+pub(crate) fn timestamps(
+    frames: &Chunked<FrameRecord>,
+    display_to_decode: &Chunked<u32>,
+    declared: Option<(u32, u32)>,
+    diags: &mut Diagnostics,
+) {
+    // The step in front of each frame.
+    let mut steps: Vec<(u32, i64)> = Vec::with_capacity(frames.len());
+    let mut previous = None;
+    for &d in display_to_decode.iter() {
+        let pts = frames[d as usize].pts;
+        if let Some((pts, previous)) = pts.zip(previous) {
+            steps.push((d, pts - previous));
+        }
+        previous = pts;
+    }
+    for &(d, step) in steps.iter().filter(|(_, step)| *step <= 0) {
+        let message = format!(
+            "timestamp is not after the picture before it ({:.1} ms)",
+            step as f64 / 1e6
+        );
+        diags.push(d, Severity::Warning, message);
+    }
+
+    // The rest needs a constant frame rate.
+    if steps.len() < 10 {
+        return;
+    }
+    let mut sorted: Vec<i64> = steps.iter().map(|s| s.1).collect();
+    sorted.sort_unstable();
+    let median = sorted[sorted.len() / 2];
+    let tolerance = ROUNDING_NS.max(median / 50);
+    let is_regular = |step: i64| (step - median).abs() <= tolerance;
+    let regular: Vec<i64> = sorted.iter().copied().filter(|&s| is_regular(s)).collect();
+    if median <= 2 * ROUNDING_NS || regular.len() * 20 < steps.len() * 19 {
+        return;
+    }
+    let step = regular.iter().sum::<i64>() as f64 / regular.len() as f64;
+
+    if let Some((num, den)) = declared.filter(|(num, den)| *num > 0 && *den > 0) {
+        let (declared, real) = (num as f64 / den as f64, 1e9 / step);
+        if (declared / real - 1.0).abs() > 0.02 {
+            let message =
+                format!("the SPS says {declared:.2} fps, the timestamps say {real:.2} fps");
+            diags.push(0, Severity::Warning, message);
+        }
+    }
+    // A wrong timestamp makes one step short and the next one long, so look
+    // at runs of irregular steps.
+    for run in steps.chunk_by(|a, b| !is_regular(a.1) && !is_regular(b.1)) {
+        let (d, gap) = (run[0].0, run.iter().map(|s| s.1).sum::<i64>());
+        let lost = (gap as f64 / step).round() as i64 - run.len() as i64;
+        if lost > 0 {
+            let ms = gap as f64 / 1e6;
+            let message = format!("gap of {ms:.1} ms in the timestamps: room for {lost} more");
+            diags.push(d, Severity::Warning, message);
+        }
+    }
+}
+
+/// How bad it is that a frame has no picture, and why.
+pub(crate) fn without_picture(
+    index: &StreamIndex,
+    decode_index: u32,
+    error: &Error,
+) -> (Severity, String) {
+    /// Pictures a decoder can hold back (sps_max_dec_pic_buffering).
+    const MAX_HELD: usize = 16;
+    let i = decode_index as usize;
+    let keyframe = index.keyframe_before(decode_index) as usize;
+    let starts_sequence = index.analysis[keyframe].restarts_poc;
+    if index.is_undecodable_leading(decode_index) || (index.frames[i].is_rasl && starts_sequence) {
+        let why = "not decodable: refers to pictures before the start of the sequence";
+        return (Severity::Info, why.into());
+    }
+    if !matches!(error, Error::NoPicture(_)) {
+        return (Severity::Error, error.to_string());
+    }
+    if index.analysis[i].is_hidden {
+        return (Severity::Info, "not shown: pic_output_flag is 0".into());
+    }
+    let mut after = index.analysis.iter_from(i + 1).take(MAX_HELD);
+    if after.any(|a| a.discards_prior) {
+        let why = "not shown: discarded by the start of the next sequence";
+        return (Severity::Info, why.into());
+    }
+    (Severity::Error, "the decoder produced no picture".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Problems of a stream with these timestamps (ms), in display order.
+    fn problems(pts_ms: &[f64], declared: Option<(u32, u32)>) -> Vec<(u32, String)> {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/h264_prog.mp4");
+        let (index, _) = crate::Indexer
+            .index(std::path::Path::new(path), |_| {})
+            .unwrap();
+        let frames = (0..pts_ms.len()).map(|i| FrameRecord {
+            pts: Some((pts_ms[i] * 1e6) as i64),
+            ..index.frames[0].clone()
+        });
+        let mut diags = Diagnostics::default();
+        let order = (0..pts_ms.len() as u32).collect();
+        timestamps(&frames.collect(), &order, declared, &mut diags);
+        let problems = diags.items.into_iter();
+        problems.map(|d| (d.decode_index, d.message)).collect()
+    }
+
+    #[test]
+    fn compares_the_timestamps_with_the_declared_rate() {
+        // 30 fps with the rounding of MKV.
+        let mut pts: Vec<f64> = (0..120)
+            .map(|i| (i as f64 * 1000.0 / 30.0).round())
+            .collect();
+        assert_eq!(problems(&pts, Some((30, 1))), []);
+        assert_eq!(problems(&pts, None), []);
+        let wrong = "the SPS says 60.00 fps, the timestamps say 30.00 fps";
+        let found = problems(&pts, Some((60, 1)));
+        assert_eq!(found, [(0, wrong.to_string())]);
+
+        // Two pictures lost, and one that has the time of the one before.
+        pts.drain(20..22);
+        pts[40] = pts[39];
+        let found = problems(&pts, Some((30, 1)));
+        let frames: Vec<u32> = found.iter().map(|(d, _)| *d).collect();
+        assert_eq!(frames, [40, 20]);
+        assert!(found[1].1.ends_with(": room for 2 more"), "{found:?}");
+    }
+
+    #[test]
+    fn a_variable_frame_rate_is_no_problem() {
+        let pts: Vec<f64> = (0..60).map(|i| (i * i) as f64 + i as f64 * 20.0).collect();
+        assert_eq!(problems(&pts, Some((60, 1))), []);
+    }
+}

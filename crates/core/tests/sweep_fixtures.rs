@@ -4,7 +4,8 @@
 use std::sync::{Arc, Mutex};
 
 use streamlens_core::sweep::{Sweep, SweepFrame};
-use streamlens_core::Session;
+use streamlens_core::{Session, Severity};
+use streamlens_syntax::nal::iter_nals;
 
 fn fixture(name: &str) -> std::path::PathBuf {
     std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures")).join(name)
@@ -21,7 +22,7 @@ fn sweep_all_frames_present_nonzero_bits() {
     let session = Session::open(fixture("h264_prog.mp4"), |_| {}).unwrap();
     let sweep = Sweep::spawn(session.share(), None, move |_done, _total, batch| {
         let mut r = results_clone.lock().unwrap();
-        r.extend(batch);
+        r.extend(batch.frames);
         // Check if we've received everything
         if _done >= 75 {
             *done_clone.lock().unwrap() = true;
@@ -84,7 +85,7 @@ fn sweep_psnr_with_reference() {
         Some(fixture("ref_320x240_i420.yuv")),
         move |_done, _total, batch| {
             let mut r = results_clone.lock().unwrap();
-            r.extend(batch);
+            r.extend(batch.frames);
         },
     );
 
@@ -128,4 +129,47 @@ fn sweep_psnr_with_reference() {
         without_psnr_count >= 60,
         "expected >=60 frames beyond ref length, got {without_psnr_count}"
     );
+}
+
+/// A stream cut in front of its second keyframe, with damage in the middle.
+#[test]
+fn sweep_says_why_a_picture_is_missing() {
+    const CRA_NUT: u8 = 21;
+    let data = std::fs::read(fixture("hevc_8bit.265")).unwrap();
+    let nal_type = |nal: &[u8]| (nal[0] >> 1) & 0x3F;
+    let nals: Vec<&[u8]> = iter_nals(&data).map(|n| n.bytes).collect();
+    let cra = nals.iter().position(|n| nal_type(n) == CRA_NUT).unwrap();
+    let headers = nals[..3].iter();
+    let mut cut = Vec::new();
+    for (i, nal) in headers.chain(&nals[cra..]).enumerate() {
+        if i == 40 {
+            // libde265 loses the pictures after a run of empty NALs, up to
+            // the next keyframe.
+            cut.extend_from_slice(&[0, 0, 0, 1].repeat(200));
+        }
+        cut.extend_from_slice(&[0, 0, 0, 1]);
+        cut.extend_from_slice(nal);
+    }
+    let path = std::env::temp_dir().join(format!("streamlens-why-{}.265", std::process::id()));
+    std::fs::write(&path, cut).unwrap();
+
+    let session = Session::open(&path, |_| {}).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let sweep = Sweep::spawn(session.share(), None, move |_, _, batch| {
+        tx.send(batch).unwrap();
+    });
+    let batches: Vec<_> = rx.iter().collect();
+    drop(sweep);
+
+    let index = session.index();
+    let shown: usize = batches.iter().map(|b| b.frames.len()).sum();
+    let problems: Vec<_> = batches.iter().flat_map(|b| &b.problems.items).collect();
+    assert_eq!(shown + problems.len(), index.frames.len());
+    let (leading, lost): (Vec<_>, Vec<_>) = problems
+        .into_iter()
+        .partition(|p| index.is_undecodable_leading(p.decode_index));
+    assert!(!leading.is_empty() && !lost.is_empty());
+    assert!(leading.iter().all(|p| p.severity == Severity::Info));
+    assert!(lost.iter().all(|p| p.severity == Severity::Error));
+    std::fs::remove_file(&path).ok();
 }

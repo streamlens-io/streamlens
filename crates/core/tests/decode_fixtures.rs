@@ -537,8 +537,13 @@ fn decodes_after_a_sample_of_zeros() {
     let mut session = Session::open(&path, |_| {}).unwrap();
     let damaged = session.index();
     assert_eq!(damaged.frames.len(), index.frames.len() - 1);
-    let problems: Vec<u32> = damaged.diagnostics.iter().map(|d| d.decode_index).collect();
-    assert_eq!(problems, [40]);
+    // The hole itself, and the gap that it leaves in the timestamps.
+    let problems: Vec<_> = damaged.diagnostics.iter().collect();
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert_eq!(problems[0].decode_index, 40);
+    let gap = damaged.frames[problems[1].decode_index as usize].display_index;
+    assert_eq!(gap, hole.display_index);
+    assert!(problems[1].message.ends_with("room for 1 more"));
     for i in 0..damaged.frames.len() as u32 {
         assert!(session.frame(i).is_ok(), "frame {i}");
     }
