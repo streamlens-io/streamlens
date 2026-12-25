@@ -39,6 +39,11 @@ pub struct AuSummary {
     /// decode starts at that keyframe): H.265 RASL, or an H.264 picture
     /// before the recovery from a recovery point keyframe is complete.
     pub is_rasl: bool,
+    /// The stream says not to show the picture (H.265 pic_output_flag 0).
+    pub is_hidden: bool,
+    /// Pictures before this one that are not output yet never will be
+    /// (H.265 NoOutputOfPriorPicsFlag, C.5.2.2).
+    pub discards_prior: bool,
     pub poc: i32,
     pub temporal_id: u8,
     /// SliceQPY of the first slice.

@@ -179,6 +179,13 @@ impl AuAnalyzer for H265Analyzer {
         let temporal_id = nal_header.temporal_id;
         let is_irap = nal_type.is_irap();
         let is_idr = nal_type.is_idr();
+        if temporal_id >= sps.max_sub_layers {
+            let message = format!(
+                "TemporalId {temporal_id} is higher than sps_max_sub_layers_minus1 ({})",
+                sps.max_sub_layers - 1
+            );
+            diags.push(decode_index, Severity::Warning, message);
+        }
 
         // NoRaslOutputFlag (8.1.3): a new coded video sequence starts.
         let no_rasl_output = is_irap && (nal_type != NalType::Cra || !self.in_sequence);
@@ -233,6 +240,10 @@ impl AuAnalyzer for H265Analyzer {
             restarts_poc: no_rasl_output,
             is_keyframe: is_irap || recovery_point,
             is_rasl: nal_type.is_rasl(),
+            is_hidden: !sh.pic_output_flag,
+            discards_prior: no_rasl_output
+                && decode_index > 0
+                && (nal_type == NalType::Cra || sh.no_output_of_prior_pics_flag),
             poc,
             temporal_id,
             slice_qp: sh.slice_qp,

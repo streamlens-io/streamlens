@@ -20,6 +20,7 @@ use streamlens_syntax::h265::H265Analyzer;
 use streamlens_syntax::{AuAnalyzer, AuSummary};
 use streamlens_types::{Codec, FrameRecord, FrameType, StreamInfo};
 
+use crate::checks;
 use crate::chunked::Chunked;
 use crate::index::{IndexHandle, IndexProgress, ParamInsertion, StreamIndex, StreamStats};
 use crate::Error;
@@ -282,7 +283,9 @@ fn run_pass(
         )));
     }
     builder.publish_ready(true);
-    publish(builder.snapshot(lock().stream_props(), true));
+    let props = lock().stream_props();
+    builder.check(props.as_ref().and_then(|p| p.frame_rate));
+    publish(builder.snapshot(props, true));
     Ok(())
 }
 
@@ -463,6 +466,14 @@ impl Builder {
                 ..d
             }));
         true
+    }
+
+    /// Adds the problems that only the whole stream shows.
+    fn check(&mut self, frame_rate: Option<(u32, u32)>) {
+        let mut found = Diagnostics::default();
+        let display_to_decode = &self.display_to_decode;
+        checks::timestamps(&self.frames, display_to_decode, frame_rate, &mut found);
+        self.published_diags.extend(found.items);
     }
 
     fn snapshot(&self, props: Option<StreamProps>, complete: bool) -> StreamIndex {

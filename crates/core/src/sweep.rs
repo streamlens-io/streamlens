@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use streamlens_syntax::diag::Diagnostics;
 use streamlens_types::{PlanarImage, PredMode};
 
+use crate::checks;
 use crate::metrics::{self, Metric};
 use crate::session::Session;
 
@@ -22,6 +24,21 @@ pub struct SweepFrame {
     /// PSNR-Y vs the reference YUV (display-order index → reference frame
     /// number). `None` when no reference is set or the ref is too short.
     pub psnr_y: Option<f32>,
+}
+
+/// What the sweep found since the last batch.
+#[derive(Debug, Clone, Default)]
+pub struct SweepBatch {
+    /// Decode index and data of each decoded frame.
+    pub frames: Vec<(u32, SweepFrame)>,
+    /// Frames without a picture.
+    pub problems: Diagnostics,
+}
+
+impl SweepBatch {
+    fn size(&self) -> usize {
+        self.frames.len() + self.problems.items.len()
+    }
 }
 
 /// Runs the sweep on a std::thread. Results arrive in batches via `on_batch`.
@@ -42,7 +59,7 @@ impl Sweep {
     pub fn spawn(
         session: Session,
         ref_path: Option<PathBuf>,
-        on_batch: impl Fn(u32, u32, Vec<(u32, SweepFrame)>) + Send + 'static,
+        on_batch: impl Fn(u32, u32, SweepBatch) + Send + 'static,
     ) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
@@ -78,15 +95,20 @@ impl Drop for Sweep {
 fn sweep_thread(
     mut session: Session,
     ref_path: Option<PathBuf>,
-    on_batch: impl Fn(u32, u32, Vec<(u32, SweepFrame)>),
+    on_batch: impl Fn(u32, u32, SweepBatch),
     cancel: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
 ) {
     // The sweep only walks forward: keep no frames behind it.
     session.set_window(crate::cache::CacheWindow::new(0, 0));
 
-    let mut batch: Vec<(u32, SweepFrame)> = Vec::with_capacity(16);
+    let mut batch = SweepBatch::default();
     let mut decode_idx = 0u32;
+    let send_full = |done, total, batch: &mut SweepBatch| {
+        if batch.size() >= 16 {
+            on_batch(done, total, std::mem::take(batch));
+        }
+    };
     loop {
         while paused.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -98,7 +120,7 @@ fn sweep_thread(
         let n = index.frames.len() as u32;
         if decode_idx >= n {
             if index.complete {
-                if !batch.is_empty() {
+                if batch.size() > 0 {
                     on_batch(decode_idx, n, batch);
                 }
                 return;
@@ -111,8 +133,10 @@ fn sweep_thread(
         let frame = match session.frame(decode_idx) {
             Ok(f) => f,
             Err(e) => {
-                log::warn!("sweep: decode {decode_idx}: {e}");
+                let (severity, message) = checks::without_picture(&index, decode_idx, &e);
+                batch.problems.push(decode_idx, severity, message);
                 decode_idx += 1;
+                send_full(decode_idx, n, &mut batch);
                 continue;
             }
         };
@@ -153,7 +177,7 @@ fn sweep_thread(
             }
         });
 
-        batch.push((
+        batch.frames.push((
             decode_idx,
             SweepFrame {
                 bits_intra,
@@ -164,10 +188,7 @@ fn sweep_thread(
         ));
 
         decode_idx += 1;
-        if batch.len() == 16 {
-            on_batch(decode_idx, n, std::mem::take(&mut batch));
-            batch = Vec::with_capacity(16);
-        }
+        send_full(decode_idx, n, &mut batch);
     }
 }
 

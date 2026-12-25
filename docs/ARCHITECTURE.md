@@ -160,6 +160,8 @@ records and stage planes); the H.264 decoder uses auto frame threading
   `set_window()`, `share()` for the sweep).
 - `sweep.rs` — background pass that decodes every frame for the bits chart
   and PSNR; it shares the session's index and follows it while it grows.
+- `checks.rs` — problems that only the whole stream shows: gaps in the
+  timestamps, a wrong frame rate in the SPS, and why a picture is missing.
 - `metrics.rs` — PSNR/SSIM/MSE/MSAD/DELTA kernels (8/10-bit).
 
 ## App (`crates/app`)

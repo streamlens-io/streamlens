@@ -202,6 +202,8 @@ impl AuAnalyzer for H264Analyzer {
                 restarts_poc: false,
                 is_keyframe: false,
                 is_rasl: false,
+                is_hidden: false,
+                discards_prior: false,
                 poc,
                 temporal_id: 0,
                 slice_qp: sh.slice_qp,
@@ -266,6 +268,8 @@ impl AuAnalyzer for H264Analyzer {
             restarts_poc: is_idr || mmco5,
             is_keyframe,
             is_rasl: is_leading,
+            is_hidden: false,
+            discards_prior: false,
             // MMCO 5 makes PicOrderCnt of its own picture 0 too (8.2.1).
             poc: if mmco5 { 0 } else { poc },
             temporal_id: 0,

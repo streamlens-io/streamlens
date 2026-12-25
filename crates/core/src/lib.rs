@@ -2,6 +2,7 @@
 //! thumbnails and metrics. This is the only crate the UI talks to.
 
 pub mod cache;
+mod checks;
 pub mod chunked;
 pub mod decode;
 pub mod index;
@@ -24,7 +25,7 @@ pub use streamlens_syntax::diag::{Diagnostic, Severity};
 /// Syntax trees for the Headers panel; re-exported so the UI depends on
 /// core only.
 pub use streamlens_syntax::{analyzer::RecordedNal, FieldNode, FieldValue};
-pub use sweep::{Sweep, SweepFrame};
+pub use sweep::{Sweep, SweepBatch, SweepFrame};
 
 /// Errors surfaced to the UI.
 #[derive(Debug, thiserror::Error)]

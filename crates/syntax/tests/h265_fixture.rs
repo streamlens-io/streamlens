@@ -256,3 +256,25 @@ fn ignores_other_layers() {
     }
     assert!(diags.items.is_empty());
 }
+
+#[test]
+fn a_layer_above_the_declared_ones_is_a_warning() {
+    let mut data = fixture();
+    let start = iter_nals(&data)
+        .filter(|n| NalType::from_raw((n.bytes[0] >> 1) & 0x3F).is_vcl())
+        .nth(1)
+        .unwrap()
+        .start_code_offset;
+    let header = start + data[start..].iter().position(|&b| b == 1).unwrap() + 1;
+    data[header + 1] = 3; // nuh_temporal_id_plus1
+
+    let mut analyzer = H265Analyzer::new();
+    let mut diags = Diagnostics::default();
+    for (i, au) in split_aus(&data).into_iter().enumerate() {
+        analyzer.analyze(i as u32, au, &mut diags);
+    }
+    assert_eq!(diags.items.len(), 1, "{:?}", diags.items);
+    let found = &diags.items[0];
+    assert_eq!((found.decode_index, found.severity), (1, Severity::Warning));
+    assert!(found.message.starts_with("TemporalId 2 is higher"));
+}

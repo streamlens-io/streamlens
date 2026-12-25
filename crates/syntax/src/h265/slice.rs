@@ -45,6 +45,8 @@ pub struct LtEntry {
 pub struct SliceHeader {
     pub first_slice_segment_in_pic_flag: bool,
     pub dependent: bool,
+    pub no_output_of_prior_pics_flag: bool,
+    pub pic_output_flag: bool,
     pub slice_type: SliceType,
     pub pic_order_cnt_lsb: u32,
     pub slice_pic_parameter_set_id: u32,
@@ -82,9 +84,7 @@ pub fn parse_slice_header<S: FieldSink>(
         let is_irap = nal.nal_type.is_irap();
         let first_slice_segment_in_pic_flag = r.flag("first_slice_segment_in_pic_flag")?;
 
-        if is_irap {
-            r.flag("no_output_of_prior_pics_flag")?;
-        }
+        let no_output_of_prior_pics_flag = is_irap && r.flag("no_output_of_prior_pics_flag")?;
 
         let slice_pic_parameter_set_id = r.ue("slice_pic_parameter_set_id")?;
 
@@ -108,6 +108,8 @@ pub fn parse_slice_header<S: FieldSink>(
             return Ok(SliceHeader {
                 first_slice_segment_in_pic_flag,
                 dependent: true,
+                no_output_of_prior_pics_flag,
+                pic_output_flag: true,
                 slice_type: SliceType::I,
                 pic_order_cnt_lsb: 0,
                 slice_pic_parameter_set_id,
@@ -128,9 +130,7 @@ pub fn parse_slice_header<S: FieldSink>(
         }
 
         let slice_type = SliceType::from_raw(r.ue("slice_type")?)?;
-        if pps.output_flag_present_flag {
-            r.flag("pic_output_flag")?;
-        }
+        let pic_output_flag = !pps.output_flag_present_flag || r.flag("pic_output_flag")?;
         if sps.separate_colour_plane_flag {
             r.u(2, "colour_plane_id")?;
         }
@@ -363,6 +363,8 @@ pub fn parse_slice_header<S: FieldSink>(
         Ok(SliceHeader {
             first_slice_segment_in_pic_flag,
             dependent: false,
+            no_output_of_prior_pics_flag,
+            pic_output_flag,
             slice_type,
             pic_order_cnt_lsb,
             slice_pic_parameter_set_id,

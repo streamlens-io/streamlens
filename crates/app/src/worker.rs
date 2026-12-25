@@ -9,7 +9,7 @@ use std::sync::Arc;
 use iced::futures::channel::mpsc as iced_mpsc;
 use iced::futures::{SinkExt, Stream, StreamExt};
 use streamlens_core::{
-    CacheWindow, DecodedFrame, Playback, Session, Source, Step, StreamIndex, Sweep, SweepFrame,
+    CacheWindow, DecodedFrame, Playback, Session, Source, Step, StreamIndex, Sweep, SweepBatch,
 };
 
 /// Commands from the UI to the worker.
@@ -66,7 +66,7 @@ pub enum Event {
     Sweep {
         done: u32,
         total: u32,
-        batch: Vec<(u32, SweepFrame)>,
+        batch: SweepBatch,
     },
     Error(String),
 }
