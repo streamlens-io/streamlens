@@ -9,7 +9,8 @@ use std::sync::Arc;
 use iced::futures::channel::mpsc as iced_mpsc;
 use iced::futures::{SinkExt, Stream, StreamExt};
 use streamlens_core::{
-    CacheWindow, DecodedFrame, Playback, Session, Source, Step, StreamIndex, Sweep, SweepBatch,
+    CacheWindow, DecodedFrame, Playback, RecordedAu, Session, Source, Step, StreamIndex, Sweep,
+    SweepBatch,
 };
 
 /// Commands from the UI to the worker.
@@ -37,7 +38,7 @@ pub enum Command {
         on: bool,
         refresh: u32,
     },
-    /// Recorded syntax trees for a frame's AU (Headers panel).
+    /// A frame's AU with its syntax trees (Headers and Bytes panels).
     Headers(u32),
     /// Set (or clear) the reference YUV path; restarts the sweep.
     SetReference(Option<PathBuf>),
@@ -59,7 +60,7 @@ pub enum Event {
     /// it, later ones extend it while indexing runs. `id` is the `Open`'s.
     Index(u64, Arc<StreamIndex>),
     Frame(Arc<DecodedFrame>),
-    Headers(u32, Arc<Vec<streamlens_core::RecordedNal>>),
+    Headers(u32, Arc<RecordedAu>),
     /// Playback reached the last frame (or failed) and stopped.
     PlayEnded,
     /// A batch of sweep results arrived.
@@ -230,11 +231,11 @@ impl Worker {
                 let Some(s) = self.session.as_mut() else {
                     return;
                 };
-                let event = match s.headers(idx) {
-                    Ok(au) => Event::Headers(idx, Arc::new(au.nals)),
-                    Err(e) => Event::Error(e.to_string()),
-                };
-                self.send(event);
+                let au = s.headers(idx).unwrap_or_else(|e| {
+                    self.send(Event::Error(e.to_string()));
+                    RecordedAu::default()
+                });
+                self.send(Event::Headers(idx, Arc::new(au)));
             }
             Command::SetReference(ref_path) => {
                 self.ref_path = ref_path;

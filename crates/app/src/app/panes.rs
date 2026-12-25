@@ -8,7 +8,7 @@ use crate::theme;
 use crate::widgets::frame_view::{self, ColorMatrix, FrameView, Zoom};
 use crate::widgets::overlays::Overlay;
 
-use super::{App, DiffMode, Message, Stage};
+use super::{App, DiffMode, Message, Playback, Stage};
 
 fn no_stream() -> Element<'static, Message> {
     container(text("no stream").size(13)).padding(10).into()
@@ -38,6 +38,15 @@ impl App {
                 Some(index) => panels::dpb::view(index, self.current),
                 None => no_stream(),
             },
+            DockTab::Bytes => {
+                // The bytes of the frame before stay until the new ones are
+                // here: an empty panel at each step flickers.
+                let stopped = self.playback == Playback::Stopped;
+                let au = self.headers.au.as_ref();
+                let au = au.filter(|(i, _)| stopped || *i == self.current);
+                let field = self.headers.selected();
+                panels::bytes::view(&self.bytes, au.map(|(_, au)| &**au), field).map(Message::Bytes)
+            }
         }
     }
 

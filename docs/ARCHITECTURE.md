@@ -66,7 +66,9 @@ Dependency direction: `types ← syntax ← core ← app` and
 *named* (`r.ue("pic_order_cnt_lsb")`). The sink is generic: `NoRecord`
 compiles recording away (the indexer parses every slice header of the
 stream), `Recorder` builds a `FieldTree` with per-field bit offsets/widths —
-that tree *is* the Headers panel.
+that tree *is* the Headers panel. The offsets count without the emulation
+prevention bytes; `RecordedNal` maps between a field and the raw bytes of its
+NAL (`nal.rs`), which links the Headers and Bytes panels.
 
 Per codec (`h264/`, `h265/`): parameter-set/SEI/slice-header parsers with
 spec-exact field names, plus the stateful models — POC computation and DPB
@@ -77,7 +79,7 @@ driven through one trait:
 trait AuAnalyzer {
     fn analyze(&mut self, decode_index, au, diags) -> Option<AuSummary>;
     fn stream_props(&self) -> Option<StreamProps>;
-    fn record_au(&self, au) -> Vec<RecordedNal>;   // Headers panel re-parse
+    fn record_au(&self, au) -> Vec<RecordedNal>;   // Headers and Bytes panels
 }
 ```
 
@@ -194,7 +196,9 @@ Rendering: three custom wgpu pipelines inside iced `shader` widgets —
 `panels/` holds one module per panel, with its own state and messages where
 it has any: the side panels (Info/Stream/Headers/Stats), the Block Info view
 shown in its own pane with a cursor-following magnifier, and the tabs of the
-dock at the bottom (Errors, DPB), which the status bar opens and closes.
+dock at the bottom (Errors, DPB, Bytes), which the status bar opens and
+closes. Bytes shows one NAL through `widgets/hex_view.rs`, a canvas that
+scrolls by itself and draws only the visible rows.
 `stages.rs` the stage/diff image conversions.
 
 ## Reading order
