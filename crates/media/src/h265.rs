@@ -2,6 +2,8 @@
 //! (CB/PB/TU grids, intra directions, per-CB QP, per-CTB bits, stage
 //! planes).
 
+use std::sync::Arc;
+
 use streamlens_types::analysis::{
     ArenaRange, BlockBits, Capture, CodingUnit, CoefficientPlane, FrameAnalysis, InterInfo,
     IntraInfo, LoopFilter, MotionVector, PlanarImage, PredMode, PredictionUnit, Rect, Sao,
@@ -15,13 +17,17 @@ use crate::decode::{Decoder, Picture};
 use crate::ffi::de265::*;
 use crate::Error;
 
+/// More threads hardly decode a 4K picture faster.
+const MAX_THREADS: usize = 8;
+
 pub(crate) struct H265Decoder {
     ctx: *mut de265_decoder_context,
     capture: Capture,
 }
 
 // The decoder context is owned exclusively by this value and libde265 is
-// driven from one thread at a time.
+// driven from one thread at a time. Its worker threads run only during
+// `de265_decode`.
 unsafe impl Send for H265Decoder {}
 
 impl H265Decoder {
@@ -32,6 +38,9 @@ impl H265Decoder {
             return Err(Error::Decoder("de265_new_decoder returned null".into()));
         }
         enable_internals_params(ctx, capture);
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_THREADS));
+        // SAFETY: `ctx` is valid and has not decoded anything yet.
+        unsafe { de265_start_worker_threads(ctx, threads as i32) };
         Ok(Self { ctx, capture })
     }
 
@@ -359,9 +368,9 @@ fn build_analysis(
     }
 
     // --- Per-CTB bit counts ---
-    let mut ctb_bits_raw: Vec<u32> = vec![0u32; ctb_total];
+    let mut ctb_bits: Vec<u32> = vec![0u32; ctb_total];
     unsafe {
-        de265_internals_get_CTB_bits(img, ctb_bits_raw.as_mut_ptr());
+        de265_internals_get_CTB_bits(img, ctb_bits.as_mut_ptr());
     }
 
     // --- CB grid ---
@@ -376,57 +385,11 @@ fn build_analysis(
 
     let mut cb_info: Vec<u16> = vec![0u16; cb_total];
     let mut cb_qp: Vec<i8> = vec![0i8; cb_total];
+    let mut cb_bits: Vec<u32> = vec![0u32; cb_total];
     unsafe {
         de265_internals_get_CB_info(img, cb_info.as_mut_ptr());
         de265_internals_get_CB_QP(img, cb_qp.as_mut_ptr());
-    }
-
-    // --- PB grid ---
-    let (pb_w, pb_h, pb_log2) = unsafe {
-        let mut w = 0i32;
-        let mut h = 0i32;
-        let mut log2 = 0i32;
-        de265_internals_get_PB_Info_layout(img, &mut w, &mut h, &mut log2);
-        (w as usize, h as usize, log2 as u32)
-    };
-    let pb_total = pb_w * pb_h;
-    let pb_unit = 1u32 << pb_log2; // typically 4 pixels
-
-    let mut ref_poc0: Vec<i16> = vec![0i16; pb_total];
-    let mut ref_poc1: Vec<i16> = vec![0i16; pb_total];
-    let mut mv_x0: Vec<i16> = vec![0i16; pb_total];
-    let mut mv_y0: Vec<i16> = vec![0i16; pb_total];
-    let mut mv_x1: Vec<i16> = vec![0i16; pb_total];
-    let mut mv_y1: Vec<i16> = vec![0i16; pb_total];
-    unsafe {
-        de265_internals_get_PB_info(
-            img,
-            ref_poc0.as_mut_ptr(),
-            ref_poc1.as_mut_ptr(),
-            mv_x0.as_mut_ptr(),
-            mv_y0.as_mut_ptr(),
-            mv_x1.as_mut_ptr(),
-            mv_y1.as_mut_ptr(),
-        );
-    }
-
-    // --- IntraDir grid ---
-    let (id_w, id_h, _id_log2) = unsafe {
-        let mut w = 0i32;
-        let mut h = 0i32;
-        let mut log2 = 0i32;
-        de265_internals_get_IntraDir_Info_layout(img, &mut w, &mut h, &mut log2);
-        (w as usize, h as usize, log2 as u32)
-    };
-    let id_total = id_w * id_h;
-    let mut intra_dir: Vec<u8> = vec![0u8; id_total];
-    let mut intra_dir_chroma: Vec<u8> = vec![0u8; id_total];
-    unsafe {
-        de265_internals_get_intraDir_info(
-            img,
-            intra_dir.as_mut_ptr(),
-            intra_dir_chroma.as_mut_ptr(),
-        );
+        de265_internals_get_CB_bits(img, cb_bits.as_mut_ptr());
     }
 
     // --- TU grid ---
@@ -437,11 +400,9 @@ fn build_analysis(
         de265_internals_get_TUInfo_Info_layout(img, &mut w, &mut h, &mut log2);
         (w as usize, h as usize, log2 as u32)
     };
-    let tu_total = tu_w * tu_h;
-    let mut tu_info: Vec<u8> = vec![0u8; tu_total];
-    unsafe {
-        de265_internals_get_TUInfo_info(img, tu_info.as_mut_ptr());
-    }
+    // SAFETY: the grid has this size and stays valid as long as `img`.
+    let tu_info =
+        unsafe { std::slice::from_raw_parts(de265_internals_get_TUInfo(img), tu_w * tu_h) };
     let min_tu_size = 1u32 << tu_log2;
 
     // --- Stage planes (prediction, unfiltered, residual; 8-bit only) ---
@@ -470,8 +431,8 @@ fn build_analysis(
             .zip(predicted.as_ref())
             .map(|(u, p)| residual(u, p));
         StagePlanes {
-            predicted,
-            unfiltered,
+            predicted: predicted.map(Arc::new),
+            unfiltered: unfiltered.map(Arc::new),
             residual,
         }
     } else {
@@ -491,7 +452,6 @@ fn build_analysis(
         for ctb_col in ctb_cols.clone() {
             let ctb_idx = ctb_row as usize * ctb_w + ctb_col as usize;
             let slice_idx = ctb_slice[ctb_idx];
-            let ctb_bits = ctb_bits_raw[ctb_idx];
 
             let ctb_x = ctb_col * ctb_size;
             let ctb_y = ctb_row * ctb_size;
@@ -505,32 +465,23 @@ fn build_analysis(
             };
 
             // Collect CUs within this CTB from the CB grid.
-            let cus = build_cus_for_ctb(
+            let (cus, cu_bits) = build_cus_for_ctb(
                 &mut cus_arena,
                 &mut pus_arena,
                 &mut tus_arena,
+                img,
                 ctb_x as i32,
                 ctb_y as i32,
                 ctb_size,
-                ctb_bits,
                 &cb_info,
                 &cb_qp,
+                &cb_bits,
                 cb_w,
                 cb_log2,
-                pb_w,
-                &ref_poc0,
-                &ref_poc1,
-                &mv_x0,
-                &mv_y0,
-                &mv_x1,
-                &mv_y1,
-                &intra_dir,
-                &intra_dir_chroma,
-                &tu_info,
+                tu_info,
                 tu_w,
                 min_tu_size,
                 ctb_log2,
-                pb_unit,
                 window,
             );
 
@@ -540,6 +491,7 @@ fn build_analysis(
                 tile_index: 0, // tile_index not exposed by internals API
                 field: false,
                 cus,
+                bits_outside_cus: ctb_bits[ctb_idx].saturating_sub(cu_bits),
             });
         }
     }
@@ -551,7 +503,6 @@ fn build_analysis(
         crop_x: window.x,
         crop_y: window.y,
         superblock_size: ctb_size,
-        cu_bits_estimated: true,
         poc,
         superblocks,
         cus: cus_arena,
@@ -564,35 +515,28 @@ fn build_analysis(
     }
 }
 
+/// Returns the CUs that the window shows, and the bits of all CUs.
 #[allow(clippy::too_many_arguments)]
 fn build_cus_for_ctb(
     cus_arena: &mut Vec<CodingUnit>,
     pus_arena: &mut Vec<PredictionUnit>,
     tus_arena: &mut Vec<TransformUnit>,
+    img: *const de265_image,
     ctb_x: i32,
     ctb_y: i32,
     ctb_size: u32,
-    ctb_bits: u32,
     cb_info: &[u16],
     cb_qp: &[i8],
+    cb_bits: &[u32],
     cb_w: usize,
     cb_log2: u32, // log2 of the min-CB unit size
-    pb_w: usize,
-    ref_poc0: &[i16],
-    ref_poc1: &[i16],
-    mv_x0: &[i16],
-    mv_y0: &[i16],
-    mv_x1: &[i16],
-    mv_y1: &[i16],
-    intra_dir: &[u8],
-    intra_dir_chroma: &[u8],
     tu_info: &[u8],
     tu_w: usize,
     min_tu_size: u32,
     ctb_log2: u32,
-    pb_unit: u32,
     window: CropWindow,
-) -> ArenaRange {
+) -> (ArenaRange, u32) {
+    let mut all_bits = 0;
     let cu_start = cus_arena.len() as u32;
     let min_cb_size = 1u32 << cb_log2;
     // Number of min-CB units that fit in one CTB dimension.
@@ -601,14 +545,6 @@ fn build_cus_for_ctb(
     // Iterate over every min-CB unit within this CTB.
     let ctb_cb_x = ctb_x / min_cb_size as i32;
     let ctb_cb_y = ctb_y / min_cb_size as i32;
-
-    // First pass: collect (cu_area, cu_rect) for CUs in this CTB.
-    // We need this to distribute ctb_bits proportionally to CU area.
-    // (CABAC only gives byte-granularity per CTB, not per CU.)
-    // (coded rect, visible rect, part_mode, pred, qp, depth)
-    type CuParam = (Rect, Rect, u16, PredMode, i8, u8);
-    let mut cu_areas: Vec<u32> = Vec::new();
-    let mut cu_params: Vec<CuParam> = Vec::new();
 
     for local_row in 0..cbs_per_ctb_dim {
         for local_col in 0..cbs_per_ctb_dim {
@@ -630,6 +566,7 @@ fn build_cus_for_ctb(
                 continue;
             }
 
+            all_bits += cb_bits[cb_idx];
             let cb_size = 1u32 << log2_cb_size;
             let cu_rect = Rect {
                 x: (cb_col as u32 * min_cb_size) as u16,
@@ -653,105 +590,61 @@ fn build_cus_for_ctb(
                 _ => PredMode::Inter,
             };
 
-            let area = visible.w as u32 * visible.h as u32;
-            cu_areas.push(area);
-            cu_params.push((cu_rect, visible, part_mode, pred, qp, depth));
+            // --- Build PUs ---
+            let pu_start = pus_arena.len() as u32;
+            build_pus_into(pus_arena, img, cu_rect, window, part_mode, pred);
+
+            // --- Build TUs ---
+            let tu_start = tus_arena.len() as u32;
+            collect_tus(
+                cu_rect.x as u32,
+                cu_rect.y as u32,
+                cu_rect.w as u32,
+                0,
+                tu_info,
+                tu_w,
+                min_tu_size,
+                window,
+                tus_arena,
+            );
+
+            cus_arena.push(CodingUnit {
+                rect: visible,
+                depth,
+                qp,
+                pred,
+                pus: ArenaRange {
+                    start: pu_start,
+                    len: pus_arena.len() as u32 - pu_start,
+                },
+                tus: ArenaRange {
+                    start: tu_start,
+                    len: tus_arena.len() as u32 - tu_start,
+                },
+                bits: Some(BlockBits {
+                    total: cb_bits[cb_idx],
+                }),
+            });
         }
     }
 
-    // Total area of all CUs in this CTB (for proportional bit distribution).
-    let total_area: u32 = cu_areas.iter().sum();
-
-    for (i, params) in cu_params.iter().enumerate() {
-        let (cu_rect, visible, part_mode, pred, qp, depth) = *params;
-
-        // Distribute CTB bits proportionally to CU area (CABAC byte
-        // granularity makes this approximate).
-        let cu_bits = if total_area > 0 {
-            Some(BlockBits {
-                total: (ctb_bits as u64 * cu_areas[i] as u64 / total_area as u64) as u32,
-            })
-        } else {
-            None
-        };
-
-        // --- Build PUs ---
-        let pu_start = pus_arena.len() as u32;
-        build_pus_into(
-            pus_arena,
-            cu_rect,
-            window,
-            part_mode,
-            pred,
-            pb_w,
-            ref_poc0,
-            ref_poc1,
-            mv_x0,
-            mv_y0,
-            mv_x1,
-            mv_y1,
-            intra_dir,
-            intra_dir_chroma,
-            pb_unit,
-        );
-
-        // --- Build TUs ---
-        let tu_start = tus_arena.len() as u32;
-        collect_tus(
-            cu_rect.x as u32,
-            cu_rect.y as u32,
-            cu_rect.w as u32,
-            0,
-            tu_info,
-            tu_w,
-            min_tu_size,
-            window,
-            tus_arena,
-        );
-
-        cus_arena.push(CodingUnit {
-            rect: visible,
-            depth,
-            qp,
-            pred,
-            pus: ArenaRange {
-                start: pu_start,
-                len: pus_arena.len() as u32 - pu_start,
-            },
-            tus: ArenaRange {
-                start: tu_start,
-                len: tus_arena.len() as u32 - tu_start,
-            },
-            bits: cu_bits,
-        });
-    }
-
-    ArenaRange {
+    let cus = ArenaRange {
         start: cu_start,
         len: cus_arena.len() as u32 - cu_start,
-    }
+    };
+    (cus, all_bits)
 }
 
 /// Build PredictionUnits for a CU given its PartMode and pred type.
 /// PartMode encoding from HEVC spec (Table 7-1):
 ///   0=2Nx2N, 1=2NxN, 2=Nx2N, 3=NxN, 4=2NxnU, 5=2NxnD, 6=nLx2N, 7=nRx2N
-#[allow(clippy::too_many_arguments)]
 fn build_pus_into(
     out: &mut Vec<PredictionUnit>,
+    img: *const de265_image,
     cu: Rect,
     window: CropWindow,
     part_mode: u16,
     pred: PredMode,
-    pb_w: usize,
-    ref_poc0: &[i16],
-    ref_poc1: &[i16],
-    mv_x0: &[i16],
-    mv_y0: &[i16],
-    mv_x1: &[i16],
-    mv_y1: &[i16],
-    intra_dir: &[u8],
-    intra_dir_chroma: &[u8],
-    pb_unit: u32,
 ) {
     // Partition rects within the CU (HEVC spec geometry, Table 7-1).
     // Fixed array: at most 4 partitions, and this runs per CU — no heap.
@@ -812,87 +705,42 @@ fn build_pus_into(
         let Some(rect) = window.clip(pu_rect) else {
             continue;
         };
-        out.push({
-            // Sample the PB grid at the PU's top-left unit.
-            let pb_col = pu_rect.x as usize / pb_unit as usize;
-            let pb_row = pu_rect.y as usize / pb_unit as usize;
-            let pb_idx = pb_row * pb_w + pb_col;
-
-            match pred {
-                PredMode::Intra => {
-                    let luma_mode = if pb_idx < intra_dir.len() {
-                        intra_dir[pb_idx]
-                    } else {
-                        0
-                    };
-                    let chroma_raw = if pb_idx < intra_dir_chroma.len() {
-                        intra_dir_chroma[pb_idx] & 0x3f // lower 6 bits
-                    } else {
-                        0
-                    };
-                    PredictionUnit {
-                        rect,
-                        intra: Some(IntraInfo {
-                            luma_mode,
-                            chroma_mode: chroma_raw,
-                        }),
-                        inter: None,
-                    }
-                }
-                PredMode::Inter | PredMode::Skip => {
-                    let (l0_poc, l1_poc) = if pb_idx < ref_poc0.len() {
-                        (ref_poc0[pb_idx], ref_poc1[pb_idx])
-                    } else {
-                        (-1, -1)
-                    };
-                    let (x0, y0, x1, y1) = if pb_idx < mv_x0.len() {
-                        (mv_x0[pb_idx], mv_y0[pb_idx], mv_x1[pb_idx], mv_y1[pb_idx])
-                    } else {
-                        (0, 0, 0, 0)
-                    };
-
-                    // ref_poc == -1 means that list is unused.
-                    let mv0 = if l0_poc >= 0 {
-                        Some(MotionVector { x: x0, y: y0 })
-                    } else {
-                        None
-                    };
-                    let mv1 = if l1_poc >= 0 {
-                        Some(MotionVector { x: x1, y: y1 })
-                    } else {
-                        None
-                    };
-
-                    PredictionUnit {
-                        rect,
-                        inter: Some(InterInfo {
-                            mv: [mv0, mv1],
-                            mvd: [None, None],
-                            ref_idx: [None, None],
-                            ref_poc: [
-                                if l0_poc >= 0 {
-                                    Some(l0_poc as i32)
-                                } else {
-                                    None
-                                },
-                                if l1_poc >= 0 {
-                                    Some(l1_poc as i32)
-                                } else {
-                                    None
-                                },
-                            ],
-                            merge: None,
-                        }),
-                        intra: None,
-                    }
-                }
-                PredMode::Direct | PredMode::Pcm => PredictionUnit {
-                    rect,
-                    inter: None,
-                    intra: None,
-                },
-            }
+        out.push(PredictionUnit {
+            rect,
+            intra: (pred == PredMode::Intra).then(|| intra_info(img, pu_rect)),
+            inter: (pred != PredMode::Intra).then(|| inter_info(img, pu_rect)),
         });
+    }
+}
+
+fn intra_info(img: *const de265_image, pu: Rect) -> IntraInfo {
+    let (mut luma, mut chroma) = (0, 0);
+    // SAFETY: `img` is valid and the PU is in the coded picture.
+    unsafe {
+        de265_internals_get_intra_direction(img, pu.x as i32, pu.y as i32, &mut luma, &mut chroma);
+    }
+    IntraInfo {
+        luma_mode: luma,
+        chroma_mode: chroma & 0x3f, // the upper bits are flags
+    }
+}
+
+fn inter_info(img: *const de265_image, pu: Rect) -> InterInfo {
+    let mut motion = de265_internals_motion::default();
+    // SAFETY: `img` is valid and the PU is in the coded picture.
+    unsafe { de265_internals_get_PB_motion(img, pu.x as i32, pu.y as i32, &mut motion) };
+    let used = |list: usize| motion.predFlag[list] == 1;
+    InterInfo {
+        mv: [0, 1].map(|l| {
+            used(l).then(|| MotionVector {
+                x: motion.mvx[l],
+                y: motion.mvy[l],
+            })
+        }),
+        mvd: [None, None],
+        ref_idx: [None, None],
+        ref_poc: [0, 1].map(|l| used(l).then_some(motion.refPOC[l])),
+        merge: None,
     }
 }
 

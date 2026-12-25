@@ -69,30 +69,11 @@ static bool process_picture(const de265_image* img, int poc_hint, bool is_first,
   std::vector<int8_t> cb_qp(cb_total);
   de265_internals_get_CB_QP(img, cb_qp.data());
 
-  // PB info
-  int pb_w, pb_h, pb_log2;
-  de265_internals_get_PB_Info_layout(img, &pb_w, &pb_h, &pb_log2);
-  int pb_total = pb_w * pb_h;
-
-  std::vector<int16_t> refPOC0(pb_total), refPOC1(pb_total);
-  std::vector<int16_t> mvx0(pb_total), mvy0(pb_total);
-  std::vector<int16_t> mvx1(pb_total), mvy1(pb_total);
-  de265_internals_get_PB_info(img, refPOC0.data(), refPOC1.data(),
-                               mvx0.data(), mvy0.data(), mvx1.data(), mvy1.data());
-
-  // IntraDir
-  int id_w, id_h, id_log2;
-  de265_internals_get_IntraDir_Info_layout(img, &id_w, &id_h, &id_log2);
-  int id_total = id_w * id_h;
-  std::vector<uint8_t> intraDir(id_total), intraDirC(id_total);
-  de265_internals_get_intraDir_info(img, intraDir.data(), intraDirC.data());
-
   // TU info
   int tu_w, tu_h, tu_log2;
   de265_internals_get_TUInfo_Info_layout(img, &tu_w, &tu_h, &tu_log2);
   int tu_total = tu_w * tu_h;
-  std::vector<uint8_t> tuInfo(tu_total);
-  de265_internals_get_TUInfo_info(img, tuInfo.data());
+  const uint8_t* tuInfo = de265_internals_get_TUInfo(img);
 
   // Tally CBs
   int intra_count = 0, inter_count = 0;
@@ -111,9 +92,18 @@ static bool process_picture(const de265_image* img, int poc_hint, bool is_first,
 
   // Nonzero MV count
   int nonzero_mv = 0;
-  for (int i = 0; i < pb_total; i++) {
-    if (refPOC0[i] != -1 && (mvx0[i] != 0 || mvy0[i] != 0)) nonzero_mv++;
-    if (refPOC1[i] != -1 && (mvx1[i] != 0 || mvy1[i] != 0)) nonzero_mv++;
+  bool intra_in_range = true;
+  for (int y = 0; y < h; y += 4) {
+    for (int x = 0; x < w; x += 4) {
+      de265_internals_motion m;
+      de265_internals_get_PB_motion(img, x, y, &m);
+      for (int l = 0; l < 2; l++) {
+        if (m.predFlag[l] && (m.mvx[l] != 0 || m.mvy[l] != 0)) nonzero_mv++;
+      }
+      uint8_t luma, chroma;
+      de265_internals_get_intra_direction(img, x, y, &luma, &chroma);
+      intra_in_range &= luma <= 34;
+    }
   }
 
   // Prediction/residual planes
@@ -142,10 +132,8 @@ static bool process_picture(const de265_image* img, int poc_hint, bool is_first,
             "IDR picture: QP out of [0,51]");
     }
     // intra directions [0,34]
-    for (int i = 0; i < id_total; i++) {
-      CHECK(intraDir[i] <= 34,
-            "IDR picture: intra luma dir out of [0,34]");
-    }
+    CHECK(intra_in_range,
+          "IDR picture: intra luma dir out of [0,34]");
     // prediction and residual planes should be non-null and have plausible stride
     CHECK(pred_plane  != nullptr, "IDR picture: prediction plane is null");
     CHECK(resid_plane != nullptr, "IDR picture: residual plane is null");

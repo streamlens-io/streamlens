@@ -1,0 +1,143 @@
+From d422374ce6252343c6bf219d5107a8144d85d5b9 Mon Sep 17 00:00:00 2001
+From: Axel Tobieson <ax2070to-s@student.lu.se>
+Date: Fri, 25 Dec 2026 15:02:50 +0100
+Subject: [PATCH] Check the tile of a neighbor before its data
+
+With worker threads, another thread can be writing the slice address or
+the prediction mode of a block in another tile. The value was read and
+then discarded. The thread sanitizer reported it on 20 streams.
+---
+ libde265/image.cc    | 10 ++++++----
+ libde265/intrapred.h | 34 +++++++++++++++++++++-------------
+ libde265/slice.cc    | 13 +++++++------
+ 3 files changed, 34 insertions(+), 23 deletions(-)
+
+diff --git a/libde265/image.cc b/libde265/image.cc
+index 55e393b..f6ba036 100644
+--- a/libde265/image.cc
++++ b/libde265/image.cc
+@@ -925,13 +925,15 @@ bool de265_image::available_zscan(int xCurr,int yCurr, int xN,int yN) const
+   int xNCtb = xN >> sps->Log2CtbSizeY;
+   int yNCtb = yN >> sps->Log2CtbSizeY;
+ 
+-  if (get_SliceAddrRS(xCurrCtb,yCurrCtb) !=
+-      get_SliceAddrRS(xNCtb,   yNCtb)) {
++  // Check the tile first: another thread can be writing the slice address of a
++  // CTB in another tile.
++  if (pps->scan->TileIdRS[xCurrCtb + yCurrCtb*sps->PicWidthInCtbsY] !=
++      pps->scan->TileIdRS[xNCtb    + yNCtb   *sps->PicWidthInCtbsY]) {
+     return false;
+   }
+ 
+-  if (pps->scan->TileIdRS[xCurrCtb + yCurrCtb*sps->PicWidthInCtbsY] !=
+-      pps->scan->TileIdRS[xNCtb    + yNCtb   *sps->PicWidthInCtbsY]) {
++  if (get_SliceAddrRS(xCurrCtb,yCurrCtb) !=
++      get_SliceAddrRS(xNCtb,   yNCtb)) {
+     return false;
+   }
+ 
+diff --git a/libde265/intrapred.h b/libde265/intrapred.h
+index de0373a..3f4878e 100644
+--- a/libde265/intrapred.h
++++ b/libde265/intrapred.h
+@@ -483,12 +483,6 @@ void intra_border_computer<pixel_t>::preproc()
+   int xRightCtb = (xBLuma+nT*SubWidth) >> log2CtbSize;
+   int yTopCtb   = (yBLuma-1) >> log2CtbSize;
+ 
+-  int currCTBSlice = img->get_SliceAddrRS(xCurrCtb,yCurrCtb);
+-  int leftCTBSlice = availableLeft ? img->get_SliceAddrRS(xLeftCtb, yCurrCtb) : -1;
+-  int topCTBSlice  = availableTop ? img->get_SliceAddrRS(xCurrCtb, yTopCtb) : -1;
+-  int toprightCTBSlice = availableTopRight ? img->get_SliceAddrRS(xRightCtb, yTopCtb) : -1;
+-  int topleftCTBSlice  = availableTopLeft  ? img->get_SliceAddrRS(xLeftCtb, yTopCtb) : -1;
+-
+   /*
+   printf("size: %d\n",pps->scan->TileIdRS.size());
+   printf("curr: %d left: %d top: %d\n",
+@@ -502,10 +496,24 @@ void intra_border_computer<pixel_t>::preproc()
+   uint32_t topleftCTBTileID = availableTopLeft ? pps->scan->TileIdRS[xLeftCtb+yTopCtb*picWidthInCtbs] : UINT32_MAX;
+   uint32_t toprightCTBTileID= availableTopRight? pps->scan->TileIdRS[xRightCtb+yTopCtb*picWidthInCtbs] : UINT32_MAX;
+ 
+-  if (leftCTBSlice != currCTBSlice  || leftCTBTileID != currCTBTileID ) availableLeft    = false;
+-  if (topCTBSlice  != currCTBSlice  || topCTBTileID  != currCTBTileID ) availableTop     = false;
+-  if (topleftCTBSlice !=currCTBSlice||topleftCTBTileID!=currCTBTileID ) availableTopLeft = false;
+-  if (toprightCTBSlice!=currCTBSlice||toprightCTBTileID!=currCTBTileID) availableTopRight= false;
++  // Check the tiles first: another thread can be writing the slice address of
++  // a CTB in another tile.
++
++  if (leftCTBTileID    != currCTBTileID) availableLeft     = false;
++  if (topCTBTileID     != currCTBTileID) availableTop      = false;
++  if (topleftCTBTileID != currCTBTileID) availableTopLeft  = false;
++  if (toprightCTBTileID!= currCTBTileID) availableTopRight = false;
++
++  int currCTBSlice = img->get_SliceAddrRS(xCurrCtb,yCurrCtb);
++  int leftCTBSlice = availableLeft ? img->get_SliceAddrRS(xLeftCtb, yCurrCtb) : -1;
++  int topCTBSlice  = availableTop ? img->get_SliceAddrRS(xCurrCtb, yTopCtb) : -1;
++  int toprightCTBSlice = availableTopRight ? img->get_SliceAddrRS(xRightCtb, yTopCtb) : -1;
++  int topleftCTBSlice  = availableTopLeft  ? img->get_SliceAddrRS(xLeftCtb, yTopCtb) : -1;
++
++  if (leftCTBSlice    != currCTBSlice) availableLeft     = false;
++  if (topCTBSlice     != currCTBSlice) availableTop      = false;
++  if (topleftCTBSlice != currCTBSlice) availableTopLeft  = false;
++  if (toprightCTBSlice!= currCTBSlice) availableTopRight = false;
+ 
+ 
+   // number of pixels that are in the valid image area to the right and to the bottom
+@@ -554,7 +562,7 @@ void intra_border_computer<pixel_t>::fill_from_image()
+ 
+         bool availableN = NBlockAddr <= currBlockAddr;
+ 
+-        if (pps->constrained_intra_pred_flag) {
++        if (availableN && pps->constrained_intra_pred_flag) {
+           if (img->get_pred_mode((xB-1)*SubWidth,(yB+y)*SubHeight)!=MODE_INTRA)
+             availableN = false;
+         }
+@@ -581,7 +589,7 @@ void intra_border_computer<pixel_t>::fill_from_image()
+ 
+       bool availableN = NBlockAddr <= currBlockAddr;
+ 
+-      if (pps->constrained_intra_pred_flag) {
++      if (availableN && pps->constrained_intra_pred_flag) {
+         if (img->get_pred_mode((xB-1)*SubWidth,(yB-1)*SubHeight)!=MODE_INTRA) {
+           availableN = false;
+         }
+@@ -611,7 +619,7 @@ void intra_border_computer<pixel_t>::fill_from_image()
+ 
+         bool availableN = NBlockAddr <= currBlockAddr;
+ 
+-        if (pps->constrained_intra_pred_flag) {
++        if (availableN && pps->constrained_intra_pred_flag) {
+           if (img->get_pred_mode((xB+x)*SubWidth,(yB-1)*SubHeight)!=MODE_INTRA) {
+             availableN = false;
+           }
+diff --git a/libde265/slice.cc b/libde265/slice.cc
+index 90f1e4f..7ea0266 100644
+--- a/libde265/slice.cc
++++ b/libde265/slice.cc
+@@ -2931,17 +2931,18 @@ int check_CTB_available(const de265_image* img,
+   int current_ctbAddrRS = luma_pos_to_ctbAddrRS(&img->get_sps(), xC, yC);
+   int neighbor_ctbAddrRS = luma_pos_to_ctbAddrRS(&img->get_sps(), xN, yN);
+ 
+-  // TODO: check if this is correct (6.4.1)
++  // check if both CTBs are in the same tile (first: another thread can be
++  // writing the slice address of a CTB in another tile).
+ 
+-  if (img->get_SliceAddrRS_atCtbRS(current_ctbAddrRS) !=
+-      img->get_SliceAddrRS_atCtbRS(neighbor_ctbAddrRS)) {
++  if (img->get_pps().scan->TileIdRS[current_ctbAddrRS] !=
++      img->get_pps().scan->TileIdRS[neighbor_ctbAddrRS]) {
+     return 0;
+   }
+ 
+-  // check if both CTBs are in the same tile.
++  // TODO: check if this is correct (6.4.1)
+ 
+-  if (img->get_pps().scan->TileIdRS[current_ctbAddrRS] !=
+-      img->get_pps().scan->TileIdRS[neighbor_ctbAddrRS]) {
++  if (img->get_SliceAddrRS_atCtbRS(current_ctbAddrRS) !=
++      img->get_SliceAddrRS_atCtbRS(neighbor_ctbAddrRS)) {
+     return 0;
+   }
+ 
+-- 
+2.39.5 (Apple Git-154)
+
