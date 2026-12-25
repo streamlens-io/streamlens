@@ -12,7 +12,7 @@ use iced::keyboard;
 use iced::widget::{button, column, container, pane_grid, row, text, PaneGrid};
 use iced::{Element, Fill, Subscription, Task, Theme};
 use streamlens_core::{DecodedFrame, Source, StreamIndex, SweepFrame};
-use streamlens_types::FrameType;
+use streamlens_types::{Capture, FrameType};
 
 use crate::panels::{self, DockTab, Tab};
 use crate::settings::Settings;
@@ -124,7 +124,7 @@ pub struct App {
     channel: ChannelMode,
     matrix: ColorMatrix,
     stage: Stage,
-    stages_on: bool,
+    capture: Capture,
     diff: DiffMode,
     /// Converted image for non-decoded stages / diff modes (None = show the
     /// decoded frame directly).
@@ -320,7 +320,7 @@ impl App {
             channel: ChannelMode::Color,
             matrix: ColorMatrix::Bt709,
             stage: stage_from_env(),
-            stages_on: false,
+            capture: Capture::default(),
             diff: DiffMode::Off,
             stage_image: None,
             memory: None,

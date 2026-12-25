@@ -8,11 +8,12 @@ use iced::Task;
 use crate::panels::{self, DockTab, Tab};
 use crate::widgets::barchart::{self, ChartOrder};
 use crate::widgets::frame_view::{self, ChannelMode, ColorMatrix, Zoom};
-use crate::widgets::overlays;
+use crate::widgets::overlays::{self, Overlay};
 use crate::widgets::overview;
 use crate::worker::{self, Command};
 
 use streamlens_core::Source;
+use streamlens_types::Capture;
 
 use super::{dialogs, goto, App, DiffMode, Message, Pane, Playback, Stage};
 
@@ -238,18 +239,7 @@ impl App {
             }
             Message::SetStage(stage) => {
                 self.stage = stage;
-                // Stage planes are only captured on demand; toggle capture
-                // in the worker and re-decode the current frame.
-                let want = stage != Stage::Decoded;
-                if want != self.stages_on {
-                    self.stages_on = want;
-                    if let Some(tx) = &self.worker {
-                        let _ = tx.send(Command::SetStages {
-                            on: want,
-                            refresh: self.current,
-                        });
-                    }
-                }
+                self.update_capture(self.current);
                 self.rebuild_stage_image();
                 Task::none()
             }
@@ -287,6 +277,7 @@ impl App {
             }
             Message::ToggleOverlay(overlay) => {
                 self.overlays.toggle(overlay);
+                self.update_capture(self.current);
                 self.rebuild_segments();
                 Task::none()
             }
@@ -509,15 +500,7 @@ impl App {
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(0);
                 self.current = 0;
-                if self.stage != Stage::Decoded && !self.stages_on {
-                    self.stages_on = true;
-                    if let Some(tx) = &self.worker {
-                        let _ = tx.send(Command::SetStages {
-                            on: true,
-                            refresh: start,
-                        });
-                    }
-                }
+                self.update_capture(start);
                 let task = self.select_frame(start);
                 // Debug/testing hook: STREAMLENS_ZOOM=4 opens zoomed in.
                 if let Some(z) = std::env::var("STREAMLENS_ZOOM")
@@ -631,6 +614,8 @@ impl App {
         self.problems.reset();
         self.memory = None;
         self.stage_image = None;
+        // Each stream has a session of its own.
+        self.capture = Capture::default();
         self.segments = Arc::new(Vec::new());
         self.glyphs = Arc::new(Vec::new());
         self.sweep.clear();
@@ -638,6 +623,22 @@ impl App {
         self.sweep_total = 0;
         self.psnr_series.clear();
         self.bits_series.clear();
+    }
+
+    /// Captures what the stage and the overlays show, and only that: then
+    /// `refresh` is decoded again.
+    fn update_capture(&mut self, refresh: u32) {
+        let loop_filter = [Overlay::Deblocking, Overlay::Sao];
+        let capture = Capture {
+            stages: self.stage != Stage::Decoded,
+            loop_filter: loop_filter.iter().any(|&o| self.overlays.is_on(o)),
+        };
+        if self.capture != capture {
+            self.capture = capture;
+            if let Some(tx) = &self.worker {
+                let _ = tx.send(Command::SetCapture { capture, refresh });
+            }
+        }
     }
 
     pub(super) fn toggle_dock(&mut self, tab: DockTab) {
@@ -789,6 +790,32 @@ mod tests {
         app.index = Some(Arc::new(index));
         app.worker = Some(tx);
         (app, rx)
+    }
+
+    #[test]
+    fn captures_only_what_is_shown() {
+        let (mut app, rx) = app();
+        let captured = |rx: &std::sync::mpsc::Receiver<Command>| match rx.try_recv().ok()? {
+            Command::SetCapture { capture, .. } => Some((capture.stages, capture.loop_filter)),
+            other => panic!("{other:?}"),
+        };
+        let deblocking = Message::ToggleOverlay(Overlay::Deblocking);
+        let _ = app.update(Message::ToggleOverlay(Overlay::Partitions));
+        assert_eq!(captured(&rx), None);
+        let _ = app.update(deblocking.clone());
+        assert_eq!(captured(&rx), Some((false, true)));
+        let _ = app.update(Message::ToggleOverlay(Overlay::Sao));
+        assert_eq!(captured(&rx), None);
+        let _ = app.update(Message::SetStage(Stage::Residual));
+        assert_eq!(captured(&rx), Some((true, true)));
+
+        // The session of the next stream starts without any.
+        app.reset_stream_state();
+        app.update_capture(0);
+        assert_eq!(captured(&rx), Some((true, true)));
+        let _ = app.update(Message::ToggleOverlay(Overlay::Sao));
+        let _ = app.update(deblocking);
+        assert_eq!(captured(&rx), Some((true, false)));
     }
 
     #[test]

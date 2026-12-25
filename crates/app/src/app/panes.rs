@@ -1,6 +1,6 @@
 //! The pane contents: Stream (side panel tabs), Video Out and Block Info.
 
-use iced::widget::{button, column, container, row, shader, text};
+use iced::widget::{button, column, container, row, shader, space, text};
 use iced::{Element, Fill};
 
 use crate::panels::{self, DockTab, Tab};
@@ -136,7 +136,16 @@ impl App {
             }
             None => container(text("").size(11)).padding([2, 8]).into(),
         };
-        column![stage_tabs.wrap(), overlay_chips.wrap(), view, caption].into()
+        let codec = self.index.as_ref().map(|i| i.codec);
+        let mut legend = row![].spacing(10).padding([2, 8]);
+        for overlay in Overlay::ALL {
+            let entries = codec.map_or(&[][..], |c| overlay.legend(c));
+            for &(name, color) in entries.iter().filter(|_| self.overlays.is_on(overlay)) {
+                legend = legend.push(text(name).size(11).color(color));
+            }
+        }
+        let below = row![caption, space::horizontal(), legend];
+        column![stage_tabs.wrap(), overlay_chips.wrap(), view, below].into()
     }
 
     /// Matrix and full range flag of the displayed image. The heat ramp has
