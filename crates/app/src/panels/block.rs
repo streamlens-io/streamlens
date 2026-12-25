@@ -21,10 +21,11 @@ fn sao_text(sao: &Sao) -> String {
 }
 
 /// Block Info panel: everything about the block under the locked (or
-/// hovered) pixel.
+/// hovered) pixel, with the coefficient table below the coding unit.
 pub fn view<'a>(
     analysis: Option<&'a FrameAnalysis>,
     pixel: Option<(u16, u16)>,
+    coefficients: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let Some(a) = analysis else {
         return container(text("no frame decoded yet").size(12))
@@ -96,6 +97,8 @@ pub fn view<'a>(
             },
         ));
     }
+
+    col = col.push(coefficients);
 
     for (i, pu) in a.pus_of(cu).iter().enumerate() {
         col = col.push(text("").size(4));

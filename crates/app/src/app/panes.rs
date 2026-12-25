@@ -5,7 +5,7 @@ use iced::{Element, Fill};
 
 use crate::panels::{self, DockTab, Tab};
 use crate::theme;
-use crate::widgets::frame_view::{self, ColorMatrix, FrameView, Zoom};
+use crate::widgets::frame_view::{self, ChannelMode, ColorMatrix, FrameView, Zoom};
 use crate::widgets::overlays::Overlay;
 
 use super::{App, DiffMode, Message, Playback, Stage};
@@ -163,9 +163,18 @@ impl App {
     pub(super) fn block_pane(&self) -> Element<'_, Message> {
         let pixel = self.locked_pixel.or(self.hovered_pixel);
         let analysis = self.frame.as_ref().map(|f| &*f.analysis);
+        let plane = match self.channel {
+            ChannelMode::Color | ChannelMode::Y => 0,
+            ChannelMode::U => 1,
+            ChannelMode::V => 2,
+        };
+        let shown = self.show_coefficients;
+        let coefficients = self.frame.as_ref().zip(pixel);
+        let coefficients =
+            coefficients.map(|(f, p)| panels::coefficients::view(f, p, plane, shown));
         column![
             self.block_magnifier(pixel),
-            panels::block::view(analysis, pixel)
+            panels::block::view(analysis, pixel, coefficients)
         ]
         .into()
     }
