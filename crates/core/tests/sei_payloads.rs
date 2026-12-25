@@ -115,7 +115,7 @@ fn our_values(path: &std::path::Path, name: &str) -> Vec<String> {
     }
     let mut session = Session::open(path, |_| {}).unwrap();
     let mut out = Vec::new();
-    for nal in session.headers(0).unwrap() {
+    for nal in session.headers(0).unwrap().nals {
         for root in &nal.tree.roots {
             walk(root, name, &mut out);
         }

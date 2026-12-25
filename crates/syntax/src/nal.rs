@@ -110,6 +110,13 @@ pub fn rbsp_bit_to_payload_bit(rbsp_bit: u32, removed: &[u32]) -> u32 {
     rbsp_bit + shift * 8
 }
 
+/// Position in the RBSP of a byte of the escaped payload; `None` for a
+/// removed byte.
+pub fn payload_byte_to_rbsp_byte(byte: u32, removed: &[u32]) -> Option<u32> {
+    let before = removed.binary_search(&byte).err()?;
+    Some(byte - before as u32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,5 +169,21 @@ mod tests {
         let removed = [3u32];
         assert_eq!(rbsp_bit_to_payload_bit(16, &removed), 16);
         assert_eq!(rbsp_bit_to_payload_bit(24, &removed), 32);
+    }
+
+    #[test]
+    fn maps_every_byte_there_and_back() {
+        let payload = [0x67, 0, 0, 3, 1, 0, 0, 3, 0, 0, 3, 2, 0x55, 0, 0, 3];
+        let (rbsp, removed) = unescape_rbsp(&payload);
+        assert_eq!(removed, [3, 7, 10, 15]);
+        let kept: Vec<_> = (0..payload.len() as u32)
+            .filter_map(|p| Some((p, payload_byte_to_rbsp_byte(p, &removed)?)))
+            .collect();
+        assert_eq!(kept.len(), rbsp.len());
+        for (i, (p, r)) in kept.into_iter().enumerate() {
+            assert_eq!(r, i as u32);
+            assert_eq!(rbsp[i], payload[p as usize]);
+            assert_eq!(rbsp_bit_to_payload_bit(r * 8 + 5, &removed), p * 8 + 5);
+        }
     }
 }

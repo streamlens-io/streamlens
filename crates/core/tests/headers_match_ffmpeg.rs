@@ -130,6 +130,7 @@ fn headers_match_ffmpeg_trace() {
             let nals: Vec<_> = session
                 .headers(frame as u32)
                 .unwrap()
+                .nals
                 .into_iter()
                 .filter(|n| !n.inserted)
                 .collect();
@@ -174,7 +175,7 @@ fn headers_use_the_parameter_sets_of_their_frame() {
         let mut session = Session::open(path, |_| {}).expect("open");
         let frames = session.index().frames.len() as u32;
         (0..frames)
-            .map(|i| format!("{:#?}", session.headers(i).unwrap()))
+            .map(|i| format!("{:#?}", session.headers(i).unwrap().nals))
             .collect()
     };
     for (first, second) in [

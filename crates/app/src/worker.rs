@@ -231,7 +231,7 @@ impl Worker {
                     return;
                 };
                 let event = match s.headers(idx) {
-                    Ok(h) => Event::Headers(idx, Arc::new(h)),
+                    Ok(au) => Event::Headers(idx, Arc::new(au.nals)),
                     Err(e) => Event::Error(e.to_string()),
                 };
                 self.send(event);
