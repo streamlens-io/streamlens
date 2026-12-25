@@ -57,6 +57,10 @@ Dependency direction: `types ← syntax ← core ← app` and
   HEVC CTU holds its quadtree leaves.
 - `StagePlanes` — optional predicted/unfiltered planes (`PlanarImage`) and
   residual (`SignedImage`).
+- `LoopFilter` — optional: the deblocking strengths of every 4x4 luma unit
+  and the SAO parameters per CTU. The units are aligned in the coded picture;
+  read them through `edge_strengths_at` / `deblocked_edges` / `sao_at`.
+- `Capture` — which of the optional parts to capture.
 - `PlanarImage` — tightly packed planar YUV owned by the analysis layer, so
   FFmpeg/libde265 types never leak past `crates/media`.
 
@@ -101,10 +105,10 @@ pinned upstream releases plus `vendor/patches/`:
   `SLH264MBRecord` per MB (mb_type, sub-types, MVs for both lists per 4x4,
   ref indices, intra modes, QP, transform-8x8, slice id, coded bits) as
   frame side data, plus optional predicted/unfiltered stage planes
-  (`export_sl_stages`).
+  (`export_sl_stages`) and deblocking strengths (`export_sl_loop_filter`).
 - **libde265** (branch `streamlens-internals`): a YUView-style internals API
   (CB/PB/TU grids, intra dirs, per-CB QP) extended with stage-plane capture,
-  per-CTB bit counts and a POC getter.
+  per-CTB bit counts, deblocking strengths, SAO parameters and a POC getter.
 
 `Demuxer` (`demux.rs`) opens a file with libavformat, picks the first
 H.264/H.265 track and yields Annex-B access units with container
@@ -117,14 +121,15 @@ each length-prefixed sample with start codes.
 and `finish(out)`. The tag (the decode index) rides through the decoder on
 the packet PTS and comes back on the picture decoded from that AU, so every
 picture is labelled exactly. `h264.rs` / `h265.rs` map the decoder output
-into `FrameAnalysis`. `open_decoder(codec, stages)`: stage-plane capture
+into `FrameAnalysis`. `open_decoder(codec, capture)`: stage-plane capture
 costs ~25 MB of copies per 4K frame, so the app enables it only while a
-reconstruction-stage tab is open.
+reconstruction-stage tab is open. The other parts of `Capture` are off during
+playback, too.
 
 The FFmpeg analysis export is frame-thread-safe (proven by a differential
 smoke test: threads=1 vs threads=4 produce byte-identical pixels, analysis
-records and stage planes); the H.264 decoder uses auto frame threading
-(4K ≈ 1.8 ms/frame vs 9.8 single-threaded).
+records, stage planes and deblocking strengths); the H.264 decoder uses auto
+frame threading (4K ≈ 1.8 ms/frame vs 9.8 single-threaded).
 
 ## Core (`crates/core`)
 
@@ -158,7 +163,7 @@ records and stage planes); the H.264 decoder uses auto frame threading
   smoothness stats (fps, p99/max gap, late count) and backs
   `tests/playback_smoothness.rs` and `examples/play_bench.rs`.
 - `session.rs` — ties index + decode + cache; the worker-facing API
-  (`open_progressive()`, `frame()`, `headers()`, `set_stages()`,
+  (`open_progressive()`, `frame()`, `headers()`, `set_capture()`,
   `set_window()`, `share()` for the sweep).
 - `sweep.rs` — background pass that decodes every frame for the bits chart
   and PSNR; it shares the session's index and follows it while it grows.
@@ -224,6 +229,8 @@ scrolls by itself and draws only the visible rows.
   lists, geometry).
 - `crates/media/tests/decoders.rs` — every frame bit-exact vs the ffmpeg
   CLI, every tag comes back, analysis content assertions per codec.
+- `crates/media/tests/loop_filter.rs` — every sample that the loop filters
+  changed is explained by the captured strengths and SAO parameters.
 - `crates/core/tests` — indexing across containers, session decode
   (pixels vs ffmpeg CLI after a seek to every keyframe and leading
   picture), analysis flow, playback smoothness (`playback_smoothness.rs`;

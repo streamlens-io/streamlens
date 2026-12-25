@@ -39,7 +39,7 @@ tab, dock, overlays, bits split, zoom, play, settings dialog, window size) are r
   extra full-frame copies, no per-redraw rebuilding of GPU instance data
   (cache by generation counters, rebuild on change only).
 - Expensive decoder features are opt-in: stage-plane capture sits behind
-  `open_decoder`'s `stages` flag; anything similarly costly must be
+  `Capture::stages`; anything similarly costly must be
   toggleable and off during plain playback.
 - Syntax parsers use spec-exact field names in `r.ue("...")` calls — they
   render verbatim in the Headers panel — and return `Error`s/diagnostics,

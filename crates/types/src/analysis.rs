@@ -8,6 +8,15 @@
 
 use crate::frame::Codec;
 
+/// The costly parts of the analysis, which the decoders capture on request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Capture {
+    /// [`FrameAnalysis::stages`].
+    pub stages: bool,
+    /// [`FrameAnalysis::loop_filter`].
+    pub loop_filter: bool,
+}
+
 /// Pixel-space rectangle (luma coordinates).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rect {
@@ -128,6 +137,10 @@ pub struct SuperBlock {
     pub rect: Rect,
     pub slice_index: u16,
     pub tile_index: u16,
+    /// A field macroblock (AVC). The rects of a pair of field macroblocks are
+    /// one above the other, but its rows alternate in the picture: row `r` of
+    /// the upper one is row `2r` of the pair, of the lower one row `2r + 1`.
+    pub field: bool,
     /// Coding units, in [`FrameAnalysis::cus`].
     pub cus: ArenaRange,
 }
@@ -195,6 +208,62 @@ pub struct StagePlanes {
     pub coefficients: Option<SignedImage>,
 }
 
+/// Sample adaptive offset of one color component of a CTU (H.265 7.4.9.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sao {
+    Off,
+    /// `offsets` are for four consecutive bands of 1/32 of the sample range,
+    /// the first of which is `position`.
+    Band {
+        position: u8,
+        offsets: [i8; 4],
+    },
+    /// `class`: compares with the neighbours at 0 = left and right, 1 = above
+    /// and below, 2 = 135 degrees, 3 = 45 degrees. `offsets` are for a local
+    /// minimum, a concave corner, a convex corner and a local maximum.
+    Edge {
+        class: u8,
+        offsets: [i8; 4],
+    },
+}
+
+/// The decisions of the in-loop filters.
+#[derive(Debug, Clone)]
+pub struct LoopFilter {
+    /// Deblocking strength (bS) of the edges of every 4x4 luma unit, row-major:
+    /// the left edge in the low nibble, the top edge in the high one. 0 = the
+    /// filter does not run there. The units are aligned in the coded picture,
+    /// so read them with [`FrameAnalysis::edge_strengths_at`] and
+    /// [`FrameAnalysis::deblocked_edges`].
+    pub edge_strengths: Vec<u8>,
+    /// Y, Cb, Cr of every superblock, in the order of
+    /// [`FrameAnalysis::superblocks`]. Empty for H.264.
+    pub sao: Vec<[Sao; 3]>,
+}
+
+/// Deblocking strength at the left and top edge of a 4x4 luma unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EdgeStrengths {
+    pub left: u8,
+    pub top: u8,
+}
+
+/// The visible part of an edge of a 4x4 luma unit: it starts at the top left
+/// corner of the sample (`x`, `y`) and goes down (`vertical`) or right.
+///
+/// The rows of field macroblocks are those of [`SuperBlock::field`]. In H.264
+/// frames with both kinds, an edge between them can have a strength per field;
+/// this is the larger one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeblockedEdge {
+    pub x: u16,
+    pub y: u16,
+    pub len: u16,
+    pub vertical: bool,
+    /// AVC: 1..=4, HEVC: 1..=2.
+    pub strength: u8,
+}
+
 /// Everything the analysis decoder knows about one decoded frame.
 ///
 /// Block storage is arena-style: superblocks reference ranges of `cus`,
@@ -222,6 +291,8 @@ pub struct FrameAnalysis {
     /// The decoder can capture the stages of video in this format.
     pub stages_supported: bool,
     pub stages: StagePlanes,
+    /// Present when captured ([`Capture::loop_filter`]).
+    pub loop_filter: Option<LoopFilter>,
 }
 
 impl FrameAnalysis {
@@ -243,15 +314,118 @@ impl FrameAnalysis {
 
     /// Superblock containing the given luma pixel.
     pub fn superblock_at(&self, x: u16, y: u16) -> Option<&SuperBlock> {
+        self.superblocks.get(self.superblock_index(x, y))
+    }
+
+    fn superblock_index(&self, x: u16, y: u16) -> usize {
         let row = (self.crop_y % self.superblock_size + y as u32) / self.superblock_size;
         let col = (self.crop_x % self.superblock_size + x as u32) / self.superblock_size;
-        self.superblocks
-            .get((row * self.superblocks_per_row() + col) as usize)
+        (row * self.superblocks_per_row() + col) as usize
     }
 
     /// Deepest coding unit containing the given luma pixel.
     pub fn cu_at(&self, x: u16, y: u16) -> Option<&CodingUnit> {
         let sb = self.superblock_at(x, y)?;
         self.cus_of(sb).iter().find(|cu| cu.rect.contains(x, y))
+    }
+
+    /// SAO of the superblock containing the given luma pixel, per component.
+    pub fn sao_at(&self, x: u16, y: u16) -> Option<&[Sao; 3]> {
+        let filter = self.loop_filter.as_ref()?;
+        filter.sao.get(self.superblock_index(x, y))
+    }
+
+    /// Edge strengths of the 4x4 unit containing the given luma pixel.
+    pub fn edge_strengths_at(&self, x: u16, y: u16) -> Option<EdgeStrengths> {
+        let row = (self.crop_y % 4 + y as u32) / 4;
+        let col = (self.crop_x % 4 + x as u32) / 4;
+        let units = &self.loop_filter.as_ref()?.edge_strengths;
+        let unit = units.get((row * self.edge_units_per_row() + col) as usize)?;
+        Some(EdgeStrengths {
+            left: unit & 15,
+            top: unit >> 4,
+        })
+    }
+
+    /// Every edge in the picture where the deblocking filter runs. Edges in
+    /// the part that is cropped off are left out.
+    pub fn deblocked_edges(&self) -> impl Iterator<Item = DeblockedEdge> + '_ {
+        let units = self.loop_filter.iter().flat_map(|f| &f.edge_strengths);
+        let per_row = self.edge_units_per_row();
+        // The visible part of a unit, and whether its first sample is.
+        let span = |index: u32, crop: u32, visible: u32| {
+            let start = (index * 4) as i32 - (crop % 4) as i32;
+            let end = (start + 4).min(visible as i32);
+            (start.max(0) as u16, end as u16, start >= 0)
+        };
+        units.enumerate().flat_map(move |(i, &unit)| {
+            let (x, x_end, left) = span(i as u32 % per_row, self.crop_x, self.width);
+            let (y, y_end, top) = span(i as u32 / per_row, self.crop_y, self.height);
+            let edge = |vertical, len, strength| DeblockedEdge {
+                x,
+                y,
+                len,
+                vertical,
+                strength,
+            };
+            let left = (left && unit & 15 > 0).then(|| edge(true, y_end - y, unit & 15));
+            let top = (top && unit >> 4 > 0).then(|| edge(false, x_end - x, unit >> 4));
+            left.into_iter().chain(top)
+        })
+    }
+
+    fn edge_units_per_row(&self) -> u32 {
+        (self.crop_x % 4 + self.width).div_ceil(4)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 8x6 luma samples at (6, 3) of the coded picture: the columns of units
+    /// start at x = -2, 2, 6 and the rows at y = -3, 1, 5.
+    #[test]
+    fn edges_of_a_crop_that_cuts_the_units() {
+        let analysis = FrameAnalysis {
+            codec: Codec::H265,
+            width: 8,
+            height: 6,
+            crop_x: 6,
+            crop_y: 3,
+            superblock_size: 16,
+            cu_bits_estimated: true,
+            poc: 0,
+            superblocks: Vec::new(),
+            cus: Vec::new(),
+            pus: Vec::new(),
+            tus: Vec::new(),
+            stages_supported: false,
+            stages: StagePlanes::default(),
+            loop_filter: Some(LoopFilter {
+                edge_strengths: vec![0x11, 0x12, 0, 0x21, 0, 0, 0, 0, 0x21],
+                sao: Vec::new(),
+            }),
+        };
+        let at = |x, y| analysis.edge_strengths_at(x, y).map(|e| (e.left, e.top));
+        assert_eq!(at(1, 0), Some((1, 1)));
+        assert_eq!(at(2, 0), Some((2, 1)));
+        assert_eq!(at(1, 1), Some((1, 2)));
+        assert_eq!(at(7, 5), Some((1, 2)));
+        assert_eq!(at(5, 5), Some((0, 0)));
+
+        let edges: Vec<_> = analysis
+            .deblocked_edges()
+            .map(|e| (e.x, e.y, e.len, e.vertical, e.strength))
+            .collect();
+        assert_eq!(
+            edges,
+            [
+                (2, 0, 1, true, 2),
+                (0, 1, 2, false, 2),
+                (6, 5, 1, true, 1),
+                (6, 5, 2, false, 2),
+            ]
+        );
     }
 }

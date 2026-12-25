@@ -12,6 +12,7 @@ use streamlens_core::{
     CacheWindow, DecodedFrame, Playback, RecordedAu, Session, Source, Step, StreamIndex, Sweep,
     SweepBatch,
 };
+use streamlens_types::Capture;
 
 /// Commands from the UI to the worker.
 #[derive(Debug, Clone)]
@@ -223,7 +224,10 @@ impl Worker {
             }
             Command::SetStages { on, refresh } => {
                 if let Some(s) = self.session.as_mut() {
-                    s.set_stages(on);
+                    s.set_capture(Capture {
+                        stages: on,
+                        ..Default::default()
+                    });
                     self.deliver(refresh);
                 }
             }

@@ -1,40 +1,24 @@
 //! Analysis decoders fed straight from the demuxer: tags, analysis content,
 //! stage planes, and bit-exact pixels against the ffmpeg CLI.
 
-use streamlens_media::{open_decoder, Demuxer, Picture};
-use streamlens_types::analysis::{FrameAnalysis, PlanarImage, Rect, Subsampling};
+mod common;
 
-fn fixture(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures")).join(name)
-}
+use common::{decode_file, fixture};
+use streamlens_media::{open_decoder, Picture};
+use streamlens_types::analysis::{Capture, FrameAnalysis, PlanarImage, Rect, Subsampling};
 
-/// Decodes a whole fixture; pictures in the order they come out. Each AU is
-/// tagged with its decode index.
+/// Decodes a whole fixture; pictures in the order they come out.
 fn decode_all(name: &str, stages: bool) -> Vec<Picture> {
     decode_all_counting(name, stages).0
 }
 
 /// [`decode_all`] plus the number of access units fed.
 fn decode_all_counting(name: &str, stages: bool) -> (Vec<Picture>, u32) {
-    let mut demuxer = Demuxer::open(&fixture(name).into()).expect("open fixture");
-    let mut decoder = open_decoder(demuxer.codec(), stages).expect("open decoder");
-    // Out-of-band parameter sets (MP4/MKV) go in front of the first AU, as
-    // the decoder has to see them before any slice.
-    let mut pending = demuxer.config_nals().to_vec();
-    let mut out = Vec::new();
-    let mut tag = 0;
-    while let Some(au) = demuxer.read().expect("demux") {
-        if pending.is_empty() {
-            decoder.decode(au.data, tag, &mut out).expect("decode");
-        } else {
-            pending.extend_from_slice(au.data);
-            decoder.decode(&pending, tag, &mut out).expect("decode");
-            pending.clear();
-        }
-        tag += 1;
-    }
-    decoder.finish(&mut out).expect("finish");
-    (out, tag)
+    let capture = Capture {
+        stages,
+        ..Default::default()
+    };
+    decode_file(fixture(name), capture)
 }
 
 /// Every frame ffmpeg decodes from the fixture, as raw planar bytes in
@@ -737,7 +721,11 @@ fn h264_field_access_units(frames: u32) -> Vec<Vec<u8>> {
 /// field of a picture.
 #[test]
 fn h264_analysis_covers_both_fields() {
-    let mut decoder = open_decoder(streamlens_types::Codec::H264, true).expect("open decoder");
+    let capture = Capture {
+        stages: true,
+        loop_filter: true,
+    };
+    let mut decoder = open_decoder(streamlens_types::Codec::H264, capture).expect("open decoder");
     let mut pictures = Vec::new();
     for (tag, unit) in h264_field_access_units(12).iter().enumerate() {
         decoder
@@ -762,7 +750,8 @@ fn h264_analysis_covers_both_fields() {
 #[test]
 fn h264_without_reorder_depth_keeps_every_picture() {
     let pocs = [0, 8, 4, 2, 6, 16, 12, 10, 14];
-    let mut decoder = open_decoder(streamlens_types::Codec::H264, false).expect("open decoder");
+    let mut decoder =
+        open_decoder(streamlens_types::Codec::H264, Capture::default()).expect("open decoder");
     let mut pictures = Vec::new();
     for (tag, poc) in pocs.into_iter().enumerate() {
         let is_ref = poc % 8 == 0;

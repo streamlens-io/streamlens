@@ -3,7 +3,7 @@
 # independent of Rust:
 #   ffmpeg_h264_analysis     SL H.264 analysis side data is well-formed
 #   ffmpeg_h264_thread_diff  threads=1 vs frame threads: bit-exact pixels,
-#                            analysis records and stage planes
+#                            analysis records, stage planes and loop filter
 #   de265_internals_smoke    libde265 internals API and stage planes
 # (ffmpeg_h264_perf.c and ffmpeg_h264_thread_diag.c are manual tools.)
 set -euo pipefail
@@ -35,7 +35,8 @@ c++ -std=c++17 -O2 $de_cflags "$SMOKE/de265_internals_smoke.cc" $de_libs \
 cd "$SMOKE"
 echo "=== ffmpeg_h264_analysis"
 "$OUT/ffmpeg_h264_analysis"
-for f in h264_prog.264 h264_422.264 h264_interlaced.264; do
+for f in h264_prog.264 h264_422.264 h264_interlaced.264 \
+  h264_field_macroblocks.264; do
   echo "=== ffmpeg_h264_thread_diff $f"
   "$OUT/ffmpeg_h264_thread_diff" "$VENDOR/../fixtures/$f"
 done

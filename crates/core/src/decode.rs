@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use streamlens_media::{Decoder, Picture};
-use streamlens_types::{Codec, FrameAnalysis, PlanarImage};
+use streamlens_types::{Capture, Codec, FrameAnalysis, PlanarImage};
 
 use crate::index::{IndexHandle, StreamIndex};
 use crate::source::AuReader;
@@ -40,9 +40,8 @@ pub struct DecodeService {
     /// decoder thread holds it while it runs.
     reader: Arc<Mutex<Option<AuReader>>>,
     codec: Codec,
-    /// Capture reconstruction-stage planes (costly; only when a stage view
-    /// is open).
-    stages: bool,
+    /// The costly parts of the analysis to capture.
+    capture: Capture,
     live: Option<LiveDecoder>,
     /// Frames that a decode from their own keyframe did not produce.
     missing: HashSet<u32>,
@@ -161,23 +160,23 @@ impl DecodeService {
             codec: index.get().codec,
             index,
             reader: Arc::new(Mutex::new(None)),
-            stages: false,
+            capture: Capture::default(),
             live: None,
             missing: HashSet::new(),
         }
     }
 
-    /// Toggles stage-plane capture; drops the live decoder so the next
-    /// decode picks up the setting.
-    pub fn set_stages(&mut self, stages: bool) {
-        if self.stages != stages {
-            self.stages = stages;
+    /// Changes what is captured; drops the live decoder so the next decode
+    /// picks up the setting.
+    pub fn set_capture(&mut self, capture: Capture) {
+        if self.capture != capture {
+            self.capture = capture;
             self.live = None;
         }
     }
 
-    pub fn stages(&self) -> bool {
-        self.stages
+    pub fn capture(&self) -> Capture {
+        self.capture
     }
 
     /// Whether another decode of the frame is known to be useless.
@@ -302,7 +301,7 @@ impl DecodeService {
     }
 
     fn start_at(&mut self, keyframe: u32) -> Result<LiveDecoder, Error> {
-        let decoder = streamlens_media::open_decoder(self.codec, self.stages)?;
+        let decoder = streamlens_media::open_decoder(self.codec, self.capture)?;
         let (input, input_rx) = mpsc::channel();
         let (output_tx, output) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));

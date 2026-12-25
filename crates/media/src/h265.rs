@@ -3,9 +3,9 @@
 //! planes).
 
 use streamlens_types::analysis::{
-    ArenaRange, BlockBits, CodingUnit, FrameAnalysis, InterInfo, IntraInfo, MotionVector,
-    PlanarImage, PredMode, PredictionUnit, Rect, SignedImage, StagePlanes, Subsampling, SuperBlock,
-    TransformUnit,
+    ArenaRange, BlockBits, Capture, CodingUnit, FrameAnalysis, InterInfo, IntraInfo, LoopFilter,
+    MotionVector, PlanarImage, PredMode, PredictionUnit, Rect, Sao, SignedImage, StagePlanes,
+    Subsampling, SuperBlock, TransformUnit,
 };
 use streamlens_types::frame::Codec;
 
@@ -16,6 +16,7 @@ use crate::Error;
 
 pub(crate) struct H265Decoder {
     ctx: *mut de265_decoder_context,
+    capture: Capture,
 }
 
 // The decoder context is owned exclusively by this value and libde265 is
@@ -23,14 +24,14 @@ pub(crate) struct H265Decoder {
 unsafe impl Send for H265Decoder {}
 
 impl H265Decoder {
-    pub(crate) fn open(stages: bool) -> Result<Self, Error> {
+    pub(crate) fn open(capture: Capture) -> Result<Self, Error> {
         // SAFETY: a fresh context; freed in Drop.
         let ctx = unsafe { de265_new_decoder() };
         if ctx.is_null() {
             return Err(Error::Decoder("de265_new_decoder returned null".into()));
         }
-        enable_internals_params(ctx, stages);
-        Ok(Self { ctx })
+        enable_internals_params(ctx, capture.stages);
+        Ok(Self { ctx, capture })
     }
 
     /// Runs the decoder until it needs more input, collecting every picture
@@ -49,7 +50,7 @@ impl H265Decoder {
             if !img.is_null() {
                 // de265_get_next_picture already pops the picture; it must
                 // not be released with de265_release_next_picture.
-                out.push(unsafe { extract_picture(img) }?);
+                out.push(unsafe { extract_picture(img, self.capture) }?);
                 continue;
             }
             if err == de265_error_DE265_ERROR_WAITING_FOR_INPUT_DATA || more == 0 {
@@ -96,7 +97,7 @@ impl Decoder for H265Decoder {
 }
 
 /// Copies pixels and builds the analysis of a decoded picture.
-unsafe fn extract_picture(img: *const de265_image) -> Result<Picture, Error> {
+unsafe fn extract_picture(img: *const de265_image, capture: Capture) -> Result<Picture, Error> {
     let width = de265_get_image_width(img, 0) as u32;
     let height = de265_get_image_height(img, 0) as u32;
     let bit_depth = de265_get_bits_per_pixel(img, 0);
@@ -147,7 +148,10 @@ unsafe fn extract_picture(img: *const de265_image) -> Result<Picture, Error> {
         width,
         height,
     };
-    let analysis = build_analysis(img, window, subsampling, poc);
+    let mut analysis = build_analysis(img, window, subsampling, poc);
+    if capture.loop_filter {
+        analysis.loop_filter = Some(read_loop_filter(img, window, analysis.superblock_size));
+    }
     Ok(Picture {
         tag,
         image,
@@ -218,6 +222,54 @@ unsafe fn read_internals_plane_8bit(
         subsampling,
         planes,
     })
+}
+
+unsafe fn read_loop_filter(
+    img: *const de265_image,
+    window: CropWindow,
+    ctb_size: u32,
+) -> LoopFilter {
+    let (mut w, mut h) = (0i32, 0i32);
+    de265_internals_get_edge_strength_layout(img, &mut w, &mut h);
+    let mut units = vec![0u8; w as usize * h as usize];
+    de265_internals_get_edge_strengths(img, units.as_mut_ptr());
+    let (cols, rows) = window.grid(4);
+    let edge_strengths = units
+        .chunks_exact(w as usize)
+        .take(rows.end as usize)
+        .skip(rows.start as usize)
+        .flat_map(|row| &row[cols.start as usize..cols.end as usize])
+        .copied()
+        .collect();
+
+    let mut log2 = 0i32;
+    de265_internals_get_CTB_Info_Layout(img, &mut w, &mut h, &mut log2);
+    let mut ctbs = vec![de265_internals_sao::default(); w as usize * h as usize];
+    de265_internals_get_CTB_sao(img, ctbs.as_mut_ptr());
+    let (cols, rows) = window.grid(ctb_size);
+    let sao = rows
+        .flat_map(|row| cols.clone().map(move |col| (row * w as u32 + col) as usize))
+        .map(|i| [0, 1, 2].map(|c| sao(&ctbs[i], c)))
+        .collect();
+    LoopFilter {
+        edge_strengths,
+        sao,
+    }
+}
+
+fn sao(ctb: &de265_internals_sao, component: usize) -> Sao {
+    let offsets = ctb.offsets[component];
+    match ctb.type_[component] {
+        1 => Sao::Band {
+            position: ctb.band_position[component],
+            offsets,
+        },
+        2 => Sao::Edge {
+            class: ctb.eo_class[component],
+            offsets,
+        },
+        _ => Sao::Off,
+    }
 }
 
 /// Residual = unfiltered − predicted, per sample. libde265 can store the
@@ -461,6 +513,7 @@ fn build_analysis(
                 rect: ctb_rect,
                 slice_index: slice_idx,
                 tile_index: 0, // tile_index not exposed by internals API
+                field: false,
                 cus,
             });
         }
@@ -481,6 +534,7 @@ fn build_analysis(
         tus: tus_arena,
         stages_supported: bit_depth <= 8,
         stages,
+        loop_filter: None,
     }
 }
 

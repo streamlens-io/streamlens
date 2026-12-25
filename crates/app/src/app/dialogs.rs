@@ -5,6 +5,7 @@ use iced::widget::{
 };
 use iced::{Color, Element, Length, Theme};
 use streamlens_core::{estimated_frame_bytes, CacheWindow};
+use streamlens_types::Capture;
 
 use crate::theme;
 
@@ -39,11 +40,18 @@ impl App {
         };
 
         let frames = (window.ahead + window.behind + 1) as usize;
+        let megabytes = |index, stages| {
+            let capture = Capture {
+                stages,
+                ..Default::default()
+            };
+            (frames * estimated_frame_bytes(index, capture)) >> 20
+        };
         let estimate = match &self.index {
             Some(index) => format!(
                 "≈ {} MB for this stream, ≈ {} MB with stage planes",
-                (frames * estimated_frame_bytes(index, false)) >> 20,
-                (frames * estimated_frame_bytes(index, true)) >> 20,
+                megabytes(index, false),
+                megabytes(index, true),
             ),
             None => "open a stream to see the memory estimate".into(),
         };

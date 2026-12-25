@@ -1,0 +1,175 @@
+From 109f817e486bec91ac5965f068bd4fced575c11b Mon Sep 17 00:00:00 2001
+From: Axel Tobieson <ax2070to-s@student.lu.se>
+Date: Fri, 25 Dec 2026 01:54:34 +0100
+Subject: [PATCH] Export the deblocking strengths and the SAO parameters
+
+The strength of the vertical edges was lost when the horizontal edges
+of the same block were processed; two free bits keep it.
+---
+ libde265/de265_internals.cc | 59 +++++++++++++++++++++++++++++++++++++
+ libde265/de265_internals.h  | 32 ++++++++++++++++++++
+ libde265/deblock.cc         |  4 +--
+ libde265/image.h            |  9 +++++-
+ 4 files changed, 101 insertions(+), 3 deletions(-)
+
+diff --git a/libde265/de265_internals.cc b/libde265/de265_internals.cc
+index 45839cf..27bae19 100644
+--- a/libde265/de265_internals.cc
++++ b/libde265/de265_internals.cc
+@@ -206,3 +206,62 @@ LIBDE265_API void de265_internals_get_conformance_window_offset(const struct de2
+   *x = sps.conf_win_left_offset * sps.SubWidthC;
+   *y = sps.conf_win_top_offset  * sps.SubHeightC;
+ }
++
++
++LIBDE265_API void de265_internals_get_edge_strength_layout(const struct de265_image* img,
++                                                           int* widthInUnits,
++                                                           int* heightInUnits)
++{
++  *widthInUnits  = img->get_deblk_width();
++  *heightInUnits = img->get_deblk_height();
++}
++
++
++// Whether the deblocking filter may change the block at this position (8.7.2).
++static bool is_deblocked(const de265_image* img, int x, int y)
++{
++  return !(img->get_sps().pcm_loop_filter_disable_flag && img->get_pcm_flag(x,y)) &&
++         !img->get_cu_transquant_bypass(x,y);
++}
++
++
++LIBDE265_API void de265_internals_get_edge_strengths(const struct de265_image* img,
++                                                     uint8_t* strengths)
++{
++  for (int y = 0; y < img->get_deblk_height(); y++)
++    for (int x = 0; x < img->get_deblk_width(); x++) {
++      const int xD = x*4, yD = y*4;
++      const uint8_t info = img->get_deblk_flags(xD,yD);
++      uint8_t vertical   = (info >> DEBLOCK_BS_VERTI_SHIFT) & DEBLOCK_BS_MASK;
++      // Edges are 8 samples apart; in between, the bits hold the vertical edge.
++      uint8_t horizontal = (y & 1) ? 0 : info & DEBLOCK_BS_MASK;
++
++      if (vertical   && !is_deblocked(img,xD,yD) && !is_deblocked(img,xD-1,yD)) vertical = 0;
++      if (horizontal && !is_deblocked(img,xD,yD) && !is_deblocked(img,xD,yD-1)) horizontal = 0;
++      *strengths++ = vertical | (horizontal << 4);
++    }
++}
++
++
++LIBDE265_API void de265_internals_get_CTB_sao(const struct de265_image* img,
++                                              struct de265_internals_sao* sao)
++{
++  const seq_parameter_set& sps = img->get_sps();
++
++  for (int y = 0; y < sps.PicHeightInCtbsY; y++)
++    for (int x = 0; x < sps.PicWidthInCtbsY; x++, sao++) {
++      const slice_segment_header* shdr = img->get_SliceHeaderCtb(x,y);
++      const sao_info* info = img->get_sao_info(x,y);
++
++      memset(sao, 0, sizeof(*sao));
++      if (shdr == nullptr || !sps.sample_adaptive_offset_enabled_flag) continue;
++
++      for (int c = 0; c < 3; c++) {
++        if (c==0 ? !shdr->slice_sao_luma_flag : !shdr->slice_sao_chroma_flag) continue;
++        sao->type[c]          = (info->SaoTypeIdx >> (2*c)) & 3;
++        sao->eo_class[c]      = (info->SaoEoClass >> (2*c)) & 3;
++        sao->band_position[c] = info->sao_band_position[c];
++        memcpy(sao->offsets[c], info->saoOffsetVal[c], sizeof(sao->offsets[c]));
++      }
++    }
++}
+diff --git a/libde265/de265_internals.h b/libde265/de265_internals.h
+index 39d15af..692b881 100644
+--- a/libde265/de265_internals.h
++++ b/libde265/de265_internals.h
+@@ -186,6 +186,38 @@ LIBDE265_API void de265_internals_get_TUInfo_Info_layout(const struct de265_imag
+ LIBDE265_API void de265_internals_get_TUInfo_info(const struct de265_image* img,
+                                                   uint8_t* tuInfo);
+ 
++/*
++ * Grid of the deblocking edges, in units of 4x4 luma samples.
++ */
++LIBDE265_API void de265_internals_get_edge_strength_layout(const struct de265_image* img,
++                                                           int* widthInUnits,
++                                                           int* heightInUnits);
++
++/*
++ * Boundary filtering strength bS (8.7.2) per unit:
++ *   bits 0:3  vertical edge at the left side of the unit
++ *   bits 4:7  horizontal edge at the top side of the unit
++ * 0 where the deblocking filter does not run: no block edge, filter disabled for
++ * the slice or at the slice or tile boundary, or PCM / lossless on both sides.
++ * strengths: widthInUnits * heightInUnits elements.
++ */
++LIBDE265_API void de265_internals_get_edge_strengths(const struct de265_image* img,
++                                                     uint8_t* strengths);
++
++/* SAO parameters of one CTB (7.4.9.3), per color component. */
++typedef struct de265_internals_sao {
++  uint8_t type[3];             /* SaoTypeIdx: 0 = off, 1 = band, 2 = edge */
++  uint8_t band_position[3];
++  uint8_t eo_class[3];         /* SaoEoClass */
++  int8_t  offsets[3][4];       /* SaoOffsetVal[1..4] */
++} de265_internals_sao;
++
++/*
++ * sao: widthInUnits * heightInUnits elements of the CTB grid.
++ */
++LIBDE265_API void de265_internals_get_CTB_sao(const struct de265_image* img,
++                                              struct de265_internals_sao* sao);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/libde265/deblock.cc b/libde265/deblock.cc
+index ac07a64..d267659 100644
+--- a/libde265/deblock.cc
++++ b/libde265/deblock.cc
+@@ -374,10 +374,10 @@ void derive_boundaryStrength(de265_image* img, bool vertical, int yStart,int yEn
+           }
+         }
+ 
+-        img->set_deblk_bS(xDi,yDi, bS);
++        img->set_deblk_bS(xDi,yDi, bS, vertical);
+       }
+       else {
+-        img->set_deblk_bS(xDi,yDi, 0);
++        img->set_deblk_bS(xDi,yDi, 0, vertical);
+       }
+     }
+ }
+diff --git a/libde265/image.h b/libde265/image.h
+index 430194c..c4330c0 100644
+--- a/libde265/image.h
++++ b/libde265/image.h
+@@ -73,6 +73,9 @@ constexpr uint8_t DEBLOCK_FLAG_HORIZ = (1<<5);
+ constexpr uint8_t DEBLOCK_PB_EDGE_VERTI = (1<<6);
+ constexpr uint8_t DEBLOCK_PB_EDGE_HORIZ = (1<<7);
+ constexpr uint8_t DEBLOCK_BS_MASK     = 0x03;
++// The bS of the vertical edge, kept for the internals API: the pass over the
++// horizontal edges overwrites the bits of DEBLOCK_BS_MASK.
++constexpr int     DEBLOCK_BS_VERTI_SHIFT = 2;
+ 
+ constexpr int CTB_PROGRESS_NONE      = 0;
+ constexpr int CTB_PROGRESS_PREFILTER = 1;
+@@ -848,11 +851,15 @@ public:
+     return deblk_info[xd + yd*deblk_info.width_in_units];
+   }
+ 
+-  void    set_deblk_bS(int x0,int y0, uint8_t bS)
++  void    set_deblk_bS(int x0,int y0, uint8_t bS, bool vertical)
+   {
+     uint8_t* data = &deblk_info[x0/4 + y0/4*deblk_info.width_in_units];
+     *data &= ~DEBLOCK_BS_MASK;
+     *data |= bS;
++    if (vertical) {
++      *data &= ~(DEBLOCK_BS_MASK << DEBLOCK_BS_VERTI_SHIFT);
++      *data |= bS << DEBLOCK_BS_VERTI_SHIFT;
++    }
+   }
+ 
+   uint8_t get_deblk_bS(int x0,int y0) const
+-- 
+2.39.5 (Apple Git-154)
+

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use streamlens_core::{DecodedFrame, Session};
-use streamlens_types::PlanarImage;
+use streamlens_types::{Capture, PlanarImage};
 
 fn sample(img: &PlanarImage, x: i32, y: i32) -> i32 {
     let (w, h) = (img.width as i32, img.height as i32);
@@ -45,7 +45,10 @@ fn h264_motion_vectors_rebuild_the_prediction() {
         "/../../fixtures/h264_partitions.mp4"
     );
     let mut session = Session::open(std::path::Path::new(path), |_| {}).unwrap();
-    session.set_stages(true);
+    session.set_capture(Capture {
+        stages: true,
+        ..Default::default()
+    });
     let index = session.index();
     let frames: Vec<Arc<DecodedFrame>> = (0..index.frames.len() as u32)
         .map(|i| session.frame(i).unwrap())

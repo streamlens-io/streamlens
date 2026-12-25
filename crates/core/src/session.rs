@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use streamlens_media::Source;
 use streamlens_syntax::analyzer::RecordedNal;
+use streamlens_types::Capture;
 
 use crate::cache::{CacheWindow, FrameCache};
 use crate::decode::{DecodeService, DecodedFrame, Pumped};
@@ -14,14 +15,21 @@ use crate::Error;
 
 /// Estimated bytes of one decoded frame of this stream: the planes plus
 /// roughly half again for the per-block analysis arenas, plus the stage
-/// planes (predicted, unfiltered, i16 residual) when they are captured.
-pub fn estimated_frame_bytes(index: &StreamIndex, stages: bool) -> usize {
+/// planes (predicted, unfiltered, i16 residual) and the loop filter (a byte
+/// per 4x4 block and at most as much for SAO) when they are captured.
+pub fn estimated_frame_bytes(index: &StreamIndex, capture: Capture) -> usize {
     let info = &index.info;
     let bps = if info.bit_depth > 8 { 2 } else { 1 };
-    let samples = info.width as usize * info.height as usize * 3 / 2;
+    let luma = info.width as usize * info.height as usize;
+    let samples = luma * 3 / 2;
     let image = samples * bps;
-    let stage_planes = if stages { 2 * image + 2 * samples } else { 0 };
-    image * 3 / 2 + stage_planes
+    let stage_planes = if capture.stages {
+        2 * image + 2 * samples
+    } else {
+        0
+    };
+    let loop_filter = if capture.loop_filter { luma / 8 } else { 0 };
+    image * 3 / 2 + stage_planes + loop_filter
 }
 
 /// The access unit of a frame as the decoder gets it (Annex B), with the
@@ -186,11 +194,11 @@ impl Session {
         Ok(state == Pumped::Emitted || self.decode.is_missing(decode_index))
     }
 
-    /// Enables/disables reconstruction-stage capture. Cached frames were
-    /// decoded without stages, so the cache is dropped on enable.
-    pub fn set_stages(&mut self, stages: bool) {
-        if self.decode.stages() != stages {
-            self.decode.set_stages(stages);
+    /// Changes which costly parts of the analysis are captured. Cached
+    /// frames were decoded with the old setting, so the cache is dropped.
+    pub fn set_capture(&mut self, capture: Capture) {
+        if self.decode.capture() != capture {
+            self.decode.set_capture(capture);
             self.cache.clear();
         }
     }
