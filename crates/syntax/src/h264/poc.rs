@@ -15,7 +15,8 @@ pub struct PocState {
 }
 
 impl PocState {
-    /// Computes the POC of the picture whose first slice is `sh`.
+    /// Computes the POC of the picture whose first slice is `sh`: for a
+    /// frame, the lower one of its two fields (8-1).
     /// `is_ref` is `nal_ref_idc != 0`.
     pub fn compute(&mut self, sps: &Sps, sh: &SliceHeader, is_idr: bool, is_ref: bool) -> i32 {
         match &sps.poc {
@@ -43,10 +44,12 @@ impl PocState {
                     self.prev_pic_order_cnt_msb = msb;
                     self.prev_pic_order_cnt_lsb = lsb;
                 }
-                msb + lsb
+                let top = msb + lsb;
+                top.min(top.wrapping_add(sh.delta_pic_order_cnt_bottom))
             }
             PocType::Type1 {
                 offset_for_non_ref_pic,
+                offset_for_top_to_bottom_field,
                 offsets_for_ref_frame,
                 ..
             } => {
@@ -82,7 +85,13 @@ impl PocState {
                 if !is_ref {
                     expected += offset_for_non_ref_pic;
                 }
-                expected + sh.delta_pic_order_cnt[0]
+                let first = expected.wrapping_add(sh.delta_pic_order_cnt[0]);
+                let bottom = first.wrapping_add(*offset_for_top_to_bottom_field);
+                match (sh.field_pic_flag, sh.bottom_field_flag) {
+                    (false, _) => first.min(bottom.wrapping_add(sh.delta_pic_order_cnt[1])),
+                    (true, false) => first,
+                    (true, true) => bottom,
+                }
             }
             PocType::Type2 => {
                 let max_frame_num = 1u32 << sps.log2_max_frame_num;

@@ -219,7 +219,9 @@ impl AuAnalyzer for H264Analyzer {
             .dpb
             .mark_picture(&sps, &sh, decode_index, poc, is_ref, is_idr);
         if mmco5 {
-            self.poc_state.mmco5(0);
+            // TopFieldOrderCnt after the picture (8.2.1): its POC is 0 now.
+            let top = sh.delta_pic_order_cnt_bottom.min(0).saturating_neg();
+            self.poc_state.mmco5(top);
         }
 
         // A decode started at a recovery point cannot produce the pictures
