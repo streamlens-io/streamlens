@@ -14,7 +14,9 @@ use crate::widgets::barchart::{BarChart, ChartOrder};
 use crate::widgets::frame_view::{ChannelMode, ColorMatrix, Zoom};
 use crate::widgets::overview::Overview;
 
-use super::{frame_type_name, goto, title_style_container, App, Message, Overlay, Pane, Playback};
+use crate::widgets::overlays::Overlay;
+
+use super::{frame_type_name, goto, title_style_container, App, Message, Pane, Playback};
 
 impl App {
     pub(super) fn toolbar(&self) -> Element<'_, Message> {
@@ -73,32 +75,6 @@ impl App {
             theme::flat(matrix_label(self.matrix), Message::CycleMatrix),
         ]);
 
-        let overlay =
-            |label, on, o: Overlay| theme::chip(label, on, Message::ToggleOverlay(o, !on));
-        let overlays = theme::group([
-            text("OVERLAYS").size(10).color(theme::DIM).into(),
-            overlay("Part", self.overlays.partitions, Overlay::Partitions),
-            overlay("MV", self.overlays.motion_vectors, Overlay::MotionVectors),
-            overlay("Types", self.overlays.types, Overlay::Types),
-            overlay("QP", self.overlays.qp_heatmap, Overlay::QpHeatmap),
-            overlay("Sizes", self.overlays.sizes, Overlay::Sizes),
-            overlay(
-                "Slices",
-                self.overlays.slice_boundaries,
-                Overlay::SliceBoundaries,
-            ),
-            // Value glyphs show bits when "Sizes" is on, QP otherwise.
-            overlay(
-                if self.overlays.sizes {
-                    "Values: bits"
-                } else {
-                    "Values: QP"
-                },
-                self.overlays.values,
-                Overlay::Values,
-            ),
-        ]);
-
         let mut chart_children: Vec<Element<'_, Message>> = vec![
             text("CHART").size(10).color(theme::DIM).into(),
             theme::chip("QP", self.qp_graph, Message::ToggleQpGraph(!self.qp_graph)),
@@ -121,10 +97,10 @@ impl App {
             theme::flat("Settings", Message::ToggleSettings),
         ]);
 
-        // On a wide window the last three groups are right-aligned and wrap
+        // On a wide window the last two groups are right-aligned and wrap
         // among themselves when the rest of the row is too narrow for them.
         // Below the breakpoint all groups flow across wrapped rows instead.
-        if self.window_width >= 1340.0 {
+        if self.window_width >= 1080.0 {
             // 6 px fits everything on one row at the default window width.
             let left = row![
                 theme::accent("Open", Message::OpenDialog),
@@ -136,7 +112,7 @@ impl App {
             ]
             .spacing(6)
             .align_y(iced::Alignment::Center);
-            let right = row![overlays, chart_toggles, reference]
+            let right = row![chart_toggles, reference]
                 .spacing(6)
                 .align_y(iced::Alignment::Center)
                 .wrap()
@@ -153,7 +129,6 @@ impl App {
                 zoom,
                 order,
                 color,
-                overlays,
                 chart_toggles,
                 reference,
             ]
@@ -207,7 +182,7 @@ impl App {
             r = r.push(text(name).size(11).color(theme::DIM));
         }
         r = r.push(text("· bar height = frame size").size(11).color(theme::DIM));
-        let shows_block_bits = self.overlays.sizes || self.bits_split;
+        let shows_block_bits = self.overlays.is_on(Overlay::Sizes) || self.bits_split;
         let estimated = |f: &Arc<DecodedFrame>| f.analysis.cu_bits_estimated;
         if shows_block_bits && self.frame.as_ref().is_some_and(estimated) {
             r = r.push(

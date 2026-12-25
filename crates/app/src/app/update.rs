@@ -8,13 +8,13 @@ use iced::Task;
 use crate::panels::{self, DockTab, Tab};
 use crate::widgets::barchart::{self, ChartOrder};
 use crate::widgets::frame_view::{self, ChannelMode, ColorMatrix, Zoom};
-use crate::widgets::overlays::{self};
+use crate::widgets::overlays;
 use crate::widgets::overview;
 use crate::worker::{self, Command};
 
 use streamlens_core::Source;
 
-use super::{dialogs, goto, App, DiffMode, Message, Overlay, Pane, Playback, Stage};
+use super::{dialogs, goto, App, DiffMode, Message, Pane, Playback, Stage};
 
 impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -285,16 +285,8 @@ impl App {
                 };
                 Task::none()
             }
-            Message::ToggleOverlay(o, on) => {
-                match o {
-                    Overlay::Partitions => self.overlays.partitions = on,
-                    Overlay::MotionVectors => self.overlays.motion_vectors = on,
-                    Overlay::Types => self.overlays.types = on,
-                    Overlay::QpHeatmap => self.overlays.qp_heatmap = on,
-                    Overlay::Sizes => self.overlays.sizes = on,
-                    Overlay::SliceBoundaries => self.overlays.slice_boundaries = on,
-                    Overlay::Values => self.overlays.values = on,
-                }
+            Message::ToggleOverlay(overlay) => {
+                self.overlays.toggle(overlay);
                 self.rebuild_segments();
                 Task::none()
             }
