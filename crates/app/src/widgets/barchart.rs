@@ -40,6 +40,8 @@ pub enum Interaction {
 pub struct BarChart<'a> {
     pub index: Option<&'a Arc<StreamIndex>>,
     pub selected: Option<u32>,
+    /// What [`Interaction::Hover`] last said.
+    pub hovered: Option<u32>,
     pub order: ChartOrder,
     pub qp_graph: bool,
     /// PSNR-Y values indexed by decode index, drawn in orange when Some.
@@ -164,7 +166,9 @@ where
                     let bar = (state.scroll + pos.x / state.bar_width) as usize;
                     self.bar_to_decode_index(index, bar)
                 });
-                Some(shader::Action::publish(Interaction::Hover(hovered).into()))
+                // Every message redraws the window, and the mouse moves a lot.
+                (hovered != self.hovered)
+                    .then(|| shader::Action::publish(Interaction::Hover(hovered).into()))
             }
             _ => None,
         }
@@ -481,22 +485,32 @@ mod tests {
     use iced::widget::shader::Program;
     use iced::{Point, Size};
 
-    #[test]
-    fn scroll_pans_and_command_scroll_zooms() {
-        // 75 frames; 200 px at 4 px per bar shows 50.
+    /// The index of 75 frames.
+    fn index() -> Arc<StreamIndex> {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/h264_prog.mp4");
         let (index, _) = streamlens_core::Indexer
             .index(std::path::Path::new(path), |_| {})
             .unwrap();
-        let index = Arc::new(index);
-        let chart = BarChart {
-            index: Some(&index),
+        Arc::new(index)
+    }
+
+    fn chart(index: &Arc<StreamIndex>) -> BarChart<'_> {
+        BarChart {
+            index: Some(index),
             selected: None,
+            hovered: None,
             order: ChartOrder::Decode,
             qp_graph: false,
             psnr_graph: None,
             bits_split: None,
-        };
+        }
+    }
+
+    #[test]
+    fn scroll_pans_and_command_scroll_zooms() {
+        // 200 px at 4 px per bar shows 50 of the 75 frames.
+        let index = index();
+        let chart = chart(&index);
         let bounds = Rectangle::new(Point::ORIGIN, Size::new(200.0, 100.0));
         let cursor = mouse::Cursor::Available(Point::new(100.0, 50.0));
         let mut state = ChartState::default();
@@ -527,5 +541,35 @@ mod tests {
         let (scroll, width) = send(wheel(1.0));
         assert!((width - 4.8).abs() < 1e-4, "{width}");
         assert!((scroll + 100.0 / width - (25.0 + 100.0 / 4.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn only_a_new_bar_publishes_a_hover() {
+        let index = index();
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(200.0, 100.0));
+        let moved = |hovered: Option<u32>, x: f32| {
+            let chart = BarChart {
+                hovered,
+                ..chart(&index)
+            };
+            let mut state = ChartState {
+                width: 200.0,
+                ..Default::default()
+            };
+            let position = Point::new(x, 50.0);
+            let event = Event::Mouse(mouse::Event::CursorMoved { position });
+            let cursor = mouse::Cursor::Available(position);
+            let action = chart.update(&mut state, &event, bounds, cursor)?;
+            match action.into_inner().0 {
+                Some(Interaction::Hover(bar)) => Some(bar),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(moved(None, 10.0), Some(Some(2)));
+        assert_eq!(moved(Some(2), 11.0), None);
+        assert_eq!(moved(Some(2), 13.0), Some(Some(3)));
+        // Outside the chart.
+        assert_eq!(moved(Some(3), 300.0), Some(None));
+        assert_eq!(moved(None, 301.0), None);
     }
 }

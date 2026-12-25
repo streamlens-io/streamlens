@@ -142,6 +142,7 @@ impl App {
         shader(BarChart {
             index: self.index.as_ref(),
             selected: Some(self.current),
+            hovered: self.hovered_bar,
             order: self.order,
             qp_graph: self.qp_graph,
             psnr_graph,
