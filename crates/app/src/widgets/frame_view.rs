@@ -456,7 +456,9 @@ impl shader::Primitive for FramePrimitive {
 }
 
 mod pipeline {
+    use std::borrow::Cow;
     use std::collections::HashMap;
+    use std::sync::Mutex;
 
     use super::*;
     use streamlens_types::{PlanarImage, Subsampling};
@@ -472,9 +474,56 @@ mod pipeline {
         atlas_view: wgpu::TextureView,
         atlas_sampler: wgpu::Sampler,
         picture: Option<Picture>,
+        staging: Staging,
         segments: Instances<Segment>,
         glyphs: Instances<Glyph>,
         views: HashMap<u64, View>,
+    }
+
+    /// Mapped memory for uploads. `Queue::write_texture` and `write_buffer`
+    /// allocate it anew for each write, which takes longer than the copy.
+    #[derive(Default)]
+    struct Staging {
+        /// Buffers that the GPU has read, mapped again.
+        free: Arc<Mutex<Vec<wgpu::Buffer>>>,
+    }
+
+    impl Staging {
+        /// Lets `fill` write `size` bytes and `copy` record where they go.
+        fn upload(
+            &self,
+            device: &wgpu::Device,
+            queue: &wgpu::Queue,
+            size: usize,
+            fill: impl FnOnce(&mut [u8]),
+            copy: impl FnOnce(&mut wgpu::CommandEncoder, &wgpu::Buffer),
+        ) {
+            let size = size as u64;
+            // Buffers that are too small go away here.
+            let free = std::mem::take(&mut *self.free.lock().unwrap());
+            let mut free = free.into_iter().filter(|b| b.size() >= size);
+            let buffer = free.next().unwrap_or_else(|| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("staging"),
+                    size: size.next_power_of_two(),
+                    usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: true,
+                })
+            });
+            self.free.lock().unwrap().extend(free);
+            fill(&mut buffer.get_mapped_range_mut(..size));
+            buffer.unmap();
+            let mut encoder = device.create_command_encoder(&Default::default());
+            copy(&mut encoder, &buffer);
+            queue.submit([encoder.finish()]);
+            let free = self.free.clone();
+            let mapped = buffer.clone();
+            buffer.map_async(wgpu::MapMode::Write, .., move |result| {
+                if result.is_ok() {
+                    free.lock().unwrap().push(mapped);
+                }
+            });
+        }
     }
 
     struct Picture {
@@ -489,6 +538,7 @@ mod pipeline {
         buffer: Option<wgpu::Buffer>,
         capacity: usize,
         uploaded: Arc<Vec<T>>,
+        staging: Staging,
     }
 
     /// Per-widget GPU resources.
@@ -506,6 +556,7 @@ mod pipeline {
                 buffer: None,
                 capacity: 0,
                 uploaded: Arc::default(),
+                staging: Staging::default(),
             }
         }
     }
@@ -533,7 +584,15 @@ mod pipeline {
             let bytes = unsafe {
                 std::slice::from_raw_parts(data.as_ptr().cast(), std::mem::size_of_val(&data[..]))
             };
-            queue.write_buffer(buffer, 0, bytes);
+            self.staging.upload(
+                device,
+                queue,
+                bytes.len(),
+                |memory| memory.copy_from_slice(bytes),
+                |encoder, staging| {
+                    encoder.copy_buffer_to_buffer(staging, 0, buffer, 0, bytes.len() as u64);
+                },
+            );
         }
 
         fn draw(
@@ -709,6 +768,7 @@ mod pipeline {
                 atlas_view,
                 atlas_sampler,
                 picture: None,
+                staging: Staging::default(),
                 segments: Instances::default(),
                 glyphs: Instances::default(),
                 views: HashMap::new(),
@@ -797,9 +857,23 @@ mod pipeline {
             }
 
             let picture = self.picture.as_mut().expect("allocated above");
-            for (i, tex) in picture.planes.iter().enumerate() {
-                write_plane(queue, tex, img, i);
-            }
+            let planes = [0, 1, 2].map(|i| PlaneUpload::new(img, i));
+            let start = |i: usize| planes[..i].iter().map(PlaneUpload::size).sum::<usize>();
+            self.staging.upload(
+                device,
+                queue,
+                start(3),
+                |mut memory| {
+                    for plane in &planes {
+                        memory = plane.fill(memory);
+                    }
+                },
+                |encoder, staging| {
+                    for (i, (plane, texture)) in planes.iter().zip(&picture.planes).enumerate() {
+                        plane.copy(encoder, staging, start(i) as u64, texture);
+                    }
+                },
+            );
             picture.generation = generation;
         }
 
@@ -982,36 +1056,70 @@ mod pipeline {
         })
     }
 
-    fn write_plane(queue: &wgpu::Queue, tex: &wgpu::Texture, img: &PlanarImage, plane: usize) {
-        let bpp = img.bytes_per_sample();
-        // 4:0:0 has no chroma: one neutral sample, or the picture is green.
-        let neutral = (1u16 << (img.bit_depth - 1)).to_le_bytes();
-        let (data, (w, h)) = match img.planes.get(plane) {
-            Some(data) => (data.as_slice(), img.plane_dims(plane)),
-            None => (&neutral[..bpp as usize], (1, 1)),
-        };
-        if w == 0 || h == 0 {
-            return;
+    /// One plane on its way into a texture. The rows in the staging buffer
+    /// are aligned as `copy_buffer_to_texture` requires.
+    struct PlaneUpload<'a> {
+        data: Cow<'a, [u8]>,
+        row_bytes: usize,
+        stride: usize,
+        dims: (u32, u32),
+    }
+
+    impl<'a> PlaneUpload<'a> {
+        fn new(img: &'a PlanarImage, plane: usize) -> Self {
+            // 4:0:0 has no chroma: one neutral sample, or the picture is green.
+            let bytes_per_sample = img.bytes_per_sample() as usize;
+            let neutral = (1u16 << (img.bit_depth - 1)).to_le_bytes();
+            let (data, dims) = match img.planes.get(plane) {
+                Some(data) => (Cow::from(data), img.plane_dims(plane)),
+                None => (neutral[..bytes_per_sample].to_vec().into(), (1, 1)),
+            };
+            let row_bytes = dims.0 as usize * bytes_per_sample;
+            Self {
+                data,
+                row_bytes,
+                stride: row_bytes.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize),
+                dims,
+            }
         }
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(w * bpp),
-                rows_per_image: Some(h),
-            },
-            wgpu::Extent3d {
-                width: w,
-                height: h,
+
+        fn size(&self) -> usize {
+            self.stride * self.dims.1 as usize
+        }
+
+        /// Writes the rows and returns the memory after them.
+        fn fill<'m>(&self, memory: &'m mut [u8]) -> &'m mut [u8] {
+            let (own, rest) = memory.split_at_mut(self.size());
+            let rows = self.data.chunks_exact(self.row_bytes);
+            for (to, from) in own.chunks_exact_mut(self.stride).zip(rows) {
+                to[..self.row_bytes].copy_from_slice(from);
+            }
+            rest
+        }
+
+        fn copy(
+            &self,
+            encoder: &mut wgpu::CommandEncoder,
+            staging: &wgpu::Buffer,
+            offset: u64,
+            texture: &wgpu::Texture,
+        ) {
+            let layout = wgpu::TexelCopyBufferLayout {
+                offset,
+                bytes_per_row: Some(self.stride as u32),
+                rows_per_image: None,
+            };
+            let source = wgpu::TexelCopyBufferInfo {
+                buffer: staging,
+                layout,
+            };
+            let size = wgpu::Extent3d {
+                width: self.dims.0,
+                height: self.dims.1,
                 depth_or_array_layers: 1,
-            },
-        );
+            };
+            encoder.copy_buffer_to_texture(source, texture.as_image_copy(), size);
+        }
     }
 
     fn bytemuck_cast(v: &[f32; 4]) -> &[u8] {
