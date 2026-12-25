@@ -125,6 +125,8 @@ pub struct App {
     matrix: ColorMatrix,
     stage: Stage,
     capture: Capture,
+    /// Block Info shows the coefficient table.
+    show_coefficients: bool,
     diff: DiffMode,
     /// Converted image for non-decoded stages / diff modes (None = show the
     /// decoded frame directly).
@@ -227,6 +229,7 @@ pub enum Message {
     CycleChannel,
     CycleMatrix,
     ToggleOverlay(Overlay),
+    ToggleCoefficients,
     PaneResized(pane_grid::ResizeEvent),
     PaneDragged(pane_grid::DragEvent),
     SelectTab(Tab),
@@ -321,6 +324,7 @@ impl App {
             matrix: ColorMatrix::Bt709,
             stage: stage_from_env(),
             capture: Capture::default(),
+            show_coefficients: false,
             diff: DiffMode::Off,
             stage_image: None,
             memory: None,

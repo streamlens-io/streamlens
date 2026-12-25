@@ -275,6 +275,11 @@ impl App {
                 };
                 Task::none()
             }
+            Message::ToggleCoefficients => {
+                self.show_coefficients = !self.show_coefficients;
+                self.update_capture(self.current);
+                Task::none()
+            }
             Message::ToggleOverlay(overlay) => {
                 self.overlays.toggle(overlay);
                 self.update_capture(self.current);
@@ -625,14 +630,14 @@ impl App {
         self.bits_series.clear();
     }
 
-    /// Captures what the stage and the overlays show, and only that: then
-    /// `refresh` is decoded again.
+    /// Captures what the stage, the overlays and Block Info show, and only
+    /// that: then `refresh` is decoded again.
     fn update_capture(&mut self, refresh: u32) {
         let loop_filter = [Overlay::Deblocking, Overlay::Sao];
         let capture = Capture {
             stages: self.stage != Stage::Decoded,
             loop_filter: loop_filter.iter().any(|&o| self.overlays.is_on(o)),
-            coefficients: false,
+            coefficients: self.show_coefficients,
         };
         if self.capture != capture {
             self.capture = capture;
@@ -797,26 +802,30 @@ mod tests {
     fn captures_only_what_is_shown() {
         let (mut app, rx) = app();
         let captured = |rx: &std::sync::mpsc::Receiver<Command>| match rx.try_recv().ok()? {
-            Command::SetCapture { capture, .. } => Some((capture.stages, capture.loop_filter)),
+            Command::SetCapture { capture, .. } => {
+                Some([capture.stages, capture.loop_filter, capture.coefficients])
+            }
             other => panic!("{other:?}"),
         };
         let deblocking = Message::ToggleOverlay(Overlay::Deblocking);
         let _ = app.update(Message::ToggleOverlay(Overlay::Partitions));
         assert_eq!(captured(&rx), None);
         let _ = app.update(deblocking.clone());
-        assert_eq!(captured(&rx), Some((false, true)));
+        assert_eq!(captured(&rx), Some([false, true, false]));
         let _ = app.update(Message::ToggleOverlay(Overlay::Sao));
         assert_eq!(captured(&rx), None);
         let _ = app.update(Message::SetStage(Stage::Residual));
-        assert_eq!(captured(&rx), Some((true, true)));
+        assert_eq!(captured(&rx), Some([true, true, false]));
+        let _ = app.update(Message::ToggleCoefficients);
+        assert_eq!(captured(&rx), Some([true, true, true]));
 
         // The session of the next stream starts without any.
         app.reset_stream_state();
         app.update_capture(0);
-        assert_eq!(captured(&rx), Some((true, true)));
+        assert_eq!(captured(&rx), Some([true, true, true]));
         let _ = app.update(Message::ToggleOverlay(Overlay::Sao));
         let _ = app.update(deblocking);
-        assert_eq!(captured(&rx), Some((true, false)));
+        assert_eq!(captured(&rx), Some([true, false, true]));
     }
 
     #[test]

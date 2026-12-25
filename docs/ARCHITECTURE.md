@@ -205,7 +205,8 @@ Rendering: three custom wgpu pipelines inside iced `shader` widgets —
 
 `panels/` holds one module per panel, with its own state and messages where
 it has any: the side panels (Info/Stream/Headers/Stats), the Block Info view
-shown in its own pane with a cursor-following magnifier, and the tabs of the
+shown in its own pane with a cursor-following magnifier (and, on request,
+the coefficient table of `coefficients.rs`), and the tabs of the
 dock at the bottom (Errors, DPB, Bytes), which the status bar opens and
 closes. Bytes shows one NAL through `widgets/hex_view.rs`, a canvas that
 scrolls by itself and draws only the visible rows.

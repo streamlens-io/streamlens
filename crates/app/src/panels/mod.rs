@@ -13,6 +13,7 @@ use crate::theme;
 
 pub mod block;
 pub mod bytes;
+pub mod coefficients;
 pub mod dpb;
 pub mod headers;
 pub mod info;
