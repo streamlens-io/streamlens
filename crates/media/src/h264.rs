@@ -2,6 +2,8 @@
 //! export one `SLH264MBRecord` per macroblock (and optional stage planes) as
 //! frame side data.
 
+use std::sync::Arc;
+
 use streamlens_types::analysis::{
     ArenaRange, BlockBits, Capture, CodingUnit, CoefficientPlane, FrameAnalysis, InterInfo,
     IntraInfo, LoopFilter, MotionVector, PlanarImage, PredMode, PredictionUnit, Rect, SignedImage,
@@ -494,8 +496,8 @@ unsafe fn parse_stages_from_avframe(
     };
 
     StagePlanes {
-        predicted: Some(predicted),
-        unfiltered: Some(unfiltered),
+        predicted: Some(Arc::new(predicted)),
+        unfiltered: Some(Arc::new(unfiltered)),
         residual: Some(residual),
     }
 }

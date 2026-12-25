@@ -700,8 +700,11 @@ impl App {
     }
 
     fn rebuild_segments(&mut self) {
-        let mut segments = Vec::new();
-        let mut glyphs = Vec::new();
+        // About as many as for the last picture: to grow a vector of this
+        // size takes longer than to fill it.
+        let capacity = |last: usize| last + last / 8;
+        let mut segments = Vec::with_capacity(capacity(self.segments.len()));
+        let mut glyphs = Vec::with_capacity(capacity(self.glyphs.len()));
         if let Some(frame) = &self.frame {
             overlays::build_segments(&frame.analysis, &self.overlays, &mut segments, &mut glyphs);
             if let Some(cu) = self
@@ -726,8 +729,8 @@ impl App {
         let frame = self.frame.as_ref()?;
         match self.stage {
             Stage::Decoded => Some(&frame.image),
-            Stage::Predicted => frame.analysis.stages.predicted.as_ref(),
-            Stage::Unfiltered => frame.analysis.stages.unfiltered.as_ref(),
+            Stage::Predicted => frame.analysis.stages.predicted.as_deref(),
+            Stage::Unfiltered => frame.analysis.stages.unfiltered.as_deref(),
             Stage::Residual => None, // converted in rebuild_stage_image
         }
     }
@@ -739,33 +742,34 @@ impl App {
             return;
         };
 
-        let base: Option<streamlens_types::PlanarImage> = match self.stage {
+        let stages = &frame.analysis.stages;
+        let base: Option<Arc<streamlens_types::PlanarImage>> = match self.stage {
             Stage::Decoded => None,
-            Stage::Predicted | Stage::Unfiltered => self.current_stage_planar().cloned(),
-            Stage::Residual => frame
-                .analysis
-                .stages
+            Stage::Predicted => stages.predicted.clone(),
+            Stage::Unfiltered => stages.unfiltered.clone(),
+            Stage::Residual => stages
                 .residual
                 .as_ref()
-                .map(|r| crate::stages::residual_to_planar(r, frame.image.bit_depth)),
+                .map(|r| Arc::new(crate::stages::residual_to_planar(r, frame.image.bit_depth))),
         };
 
         // Difference against the memory frame (when set) or the decoded
         // output.
         let result = if self.diff != DiffMode::Off {
-            let a: &streamlens_types::PlanarImage = base.as_ref().unwrap_or(&frame.image);
+            let a: &streamlens_types::PlanarImage = base.as_deref().unwrap_or(&frame.image);
             let b: &streamlens_types::PlanarImage = self.memory.as_deref().unwrap_or(&frame.image);
             match self.diff {
                 DiffMode::Subtraction => crate::stages::subtract(a, b),
                 DiffMode::Temperature => crate::stages::temperature(a, b),
                 DiffMode::Off => unreachable!(),
             }
+            .map(Arc::new)
             .or(base)
         } else {
             base
         };
 
-        self.stage_image = result.map(Arc::new);
+        self.stage_image = result;
     }
 
     /// Fetch data the visible panels need for the current frame.

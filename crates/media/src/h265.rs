@@ -2,6 +2,8 @@
 //! (CB/PB/TU grids, intra directions, per-CB QP, per-CTB bits, stage
 //! planes).
 
+use std::sync::Arc;
+
 use streamlens_types::analysis::{
     ArenaRange, BlockBits, Capture, CodingUnit, CoefficientPlane, FrameAnalysis, InterInfo,
     IntraInfo, LoopFilter, MotionVector, PlanarImage, PredMode, PredictionUnit, Rect, Sao,
@@ -429,8 +431,8 @@ fn build_analysis(
             .zip(predicted.as_ref())
             .map(|(u, p)| residual(u, p));
         StagePlanes {
-            predicted,
-            unfiltered,
+            predicted: predicted.map(Arc::new),
+            unfiltered: unfiltered.map(Arc::new),
             residual,
         }
     } else {

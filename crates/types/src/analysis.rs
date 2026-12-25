@@ -7,6 +7,7 @@
 //! CTU is a [`SuperBlock`] whose quadtree leaves are the coding units.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::frame::Codec;
 
@@ -211,9 +212,9 @@ pub struct SignedImage {
 /// Reconstruction stages a decoder can expose besides the final output.
 #[derive(Debug, Clone, Default)]
 pub struct StagePlanes {
-    pub predicted: Option<PlanarImage>,
+    pub predicted: Option<Arc<PlanarImage>>,
     /// Reconstruction before in-loop filtering (deblock/SAO).
-    pub unfiltered: Option<PlanarImage>,
+    pub unfiltered: Option<Arc<PlanarImage>>,
     pub residual: Option<SignedImage>,
 }
 

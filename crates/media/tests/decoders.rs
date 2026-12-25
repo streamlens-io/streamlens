@@ -109,8 +109,8 @@ fn assert_blocks_follow_the_crop(name: &str, original: &str, offset: (u16, u16))
             let stages = &p.analysis.stages;
             [
                 p.image.clone(),
-                stages.predicted.clone().unwrap(),
-                stages.unfiltered.clone().unwrap(),
+                stages.predicted.as_deref().cloned().unwrap(),
+                stages.unfiltered.as_deref().cloned().unwrap(),
             ]
         };
         let (planes, full_planes) = (planes(picture), planes(full));
