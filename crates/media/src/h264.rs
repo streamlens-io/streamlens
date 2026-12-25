@@ -3,9 +3,9 @@
 //! frame side data.
 
 use streamlens_types::analysis::{
-    ArenaRange, BlockBits, CodingUnit, FrameAnalysis, InterInfo, IntraInfo, MotionVector,
-    PlanarImage, PredMode, PredictionUnit, Rect, SignedImage, StagePlanes, Subsampling, SuperBlock,
-    TransformUnit,
+    ArenaRange, BlockBits, Capture, CodingUnit, FrameAnalysis, InterInfo, IntraInfo, LoopFilter,
+    MotionVector, PlanarImage, PredMode, PredictionUnit, Rect, SignedImage, StagePlanes,
+    Subsampling, SuperBlock, TransformUnit,
 };
 use streamlens_types::frame::Codec;
 
@@ -23,6 +23,7 @@ const MB_TYPE_16X16: u32 = 1 << 3;
 const MB_TYPE_16X8: u32 = 1 << 4;
 const MB_TYPE_8X16: u32 = 1 << 5;
 const MB_TYPE_8X8: u32 = 1 << 6;
+const MB_TYPE_INTERLACED: u32 = 1 << 7;
 const MB_TYPE_DIRECT2: u32 = 1 << 8;
 const MB_TYPE_SKIP: u32 = 1 << 17;
 
@@ -64,8 +65,8 @@ pub(crate) struct H264Decoder {
 }
 
 impl H264Decoder {
-    pub(crate) fn open(stages: bool) -> Result<Self, Error> {
-        let av = open_h264_decoder(stages).map_err(|msg| Error::Ffmpeg {
+    pub(crate) fn open(capture: Capture) -> Result<Self, Error> {
+        let av = open_h264_decoder(capture).map_err(|msg| Error::Ffmpeg {
             call: "open H.264 decoder",
             msg,
         })?;
@@ -214,7 +215,7 @@ fn plane_origin(window: CropWindow, subsampling: Subsampling, plane: usize) -> (
 }
 
 /// Open a libavcodec H.264 decoder context with the streamlens analysis export enabled.
-fn open_h264_decoder(stages: bool) -> Result<AvState, String> {
+fn open_h264_decoder(capture: Capture) -> Result<AvState, String> {
     unsafe {
         let codec = avcodec_find_decoder(AVCodecID_AV_CODEC_ID_H264);
         if codec.is_null() {
@@ -263,18 +264,20 @@ fn open_h264_decoder(stages: bool) -> Result<AvState, String> {
             return Err(format!("av_opt_set_int sl_decode_order failed: {}", ret));
         }
 
-        // Stage-plane capture costs two frame copies per picture; only
-        // enabled when a reconstruction-stage view is open.
-        if stages {
+        // Stage-plane capture costs two frame copies per picture.
+        for (option, on) in [
+            (c"export_sl_stages", capture.stages),
+            (c"export_sl_loop_filter", capture.loop_filter),
+        ] {
             let ret = av_opt_set_int(
                 ctx as *mut _,
-                c"export_sl_stages".as_ptr(),
-                1,
+                option.as_ptr(),
+                on as i64,
                 AV_OPT_SEARCH_CHILDREN as i32,
             );
             if ret < 0 {
                 avcodec_free_context(&mut ctx);
-                return Err(format!("av_opt_set_int export_sl_stages failed: {}", ret));
+                return Err(format!("av_opt_set_int {option:?} failed: {ret}"));
             }
         }
 
@@ -372,6 +375,7 @@ unsafe fn build_analysis_from_avframe(
                     rect: window.clip(mb_rect(mb_col, mb_row))?,
                     slice_index: 0,
                     tile_index: 0,
+                    field: false,
                     cus: ArenaRange::default(),
                 })
             }));
@@ -400,6 +404,7 @@ unsafe fn build_analysis_from_avframe(
         tus,
         stages_supported,
         stages,
+        loop_filter: read_loop_filter(avframe, window),
     }
 }
 
@@ -503,6 +508,33 @@ unsafe fn parse_stages_from_avframe(
     }
 }
 
+/// `None` when the decoder does not capture the loop filter.
+unsafe fn read_loop_filter(avframe: *const AVFrame, window: CropWindow) -> Option<LoopFilter> {
+    let sd = av_frame_get_side_data(
+        avframe,
+        AVFrameSideDataType_AV_FRAME_DATA_SL_H264_LOOP_FILTER,
+    )
+    .as_ref()?;
+    let hdr = &*(sd.data as *const SLH264AnalysisHeader);
+    let mb_width = hdr.mb_width as usize;
+    let blocks = std::slice::from_raw_parts(
+        sd.data.add(std::mem::size_of::<SLH264AnalysisHeader>()),
+        mb_width * hdr.mb_height as usize * SL_H264_EDGES_PER_MB as usize,
+    );
+    let (cols, rows) = window.grid(4);
+    let edge_strengths = rows
+        .flat_map(|row| cols.clone().map(move |col| (row as usize, col as usize)))
+        .map(|(row, col)| {
+            let mb = row / 4 * mb_width + col / 4;
+            blocks[mb * SL_H264_EDGES_PER_MB as usize + row % 4 * 4 + col % 4]
+        })
+        .collect();
+    Some(LoopFilter {
+        edge_strengths,
+        sao: Vec::new(),
+    })
+}
+
 /// `None` when the macroblock is outside the cropping window.
 fn build_superblock(
     rec: &SLH264MBRecord,
@@ -557,6 +589,7 @@ fn build_superblock(
         rect,
         slice_index,
         tile_index: 0,
+        field: mbt & MB_TYPE_INTERLACED != 0,
         cus: ArenaRange {
             start: cu_start,
             len: 1,

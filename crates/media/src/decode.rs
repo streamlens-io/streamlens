@@ -1,6 +1,6 @@
 //! The analysis decoders behind one interface.
 
-use streamlens_types::{Codec, FrameAnalysis, PlanarImage};
+use streamlens_types::{Capture, Codec, FrameAnalysis, PlanarImage};
 
 use crate::Error;
 
@@ -25,11 +25,11 @@ pub trait Decoder: Send {
     fn finish(&mut self, out: &mut Vec<Picture>) -> Result<(), Error>;
 }
 
-/// Opens the analysis decoder for `codec`. `stages` enables the costly
-/// reconstruction-stage planes (predicted, unfiltered, residual).
-pub fn open_decoder(codec: Codec, stages: bool) -> Result<Box<dyn Decoder>, Error> {
+/// Opens the analysis decoder for `codec`. `capture` enables the costly parts
+/// of the analysis.
+pub fn open_decoder(codec: Codec, capture: Capture) -> Result<Box<dyn Decoder>, Error> {
     Ok(match codec {
-        Codec::H264 => Box::new(crate::h264::H264Decoder::open(stages)?),
-        Codec::H265 => Box::new(crate::h265::H265Decoder::open(stages)?),
+        Codec::H264 => Box::new(crate::h264::H264Decoder::open(capture)?),
+        Codec::H265 => Box::new(crate::h265::H265Decoder::open(capture)?),
     })
 }

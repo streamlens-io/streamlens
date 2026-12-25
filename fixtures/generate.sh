@@ -19,6 +19,12 @@ $FF -f lavfi -i "$SRC" -c:v libx264 -flags +ilme+ildct -x264-params "tff=1" \
 $FF -f lavfi -i "$SRC" -frames:v 5 -c:v libx264 -crf 12 -bf 2 -flags +ilme+ildct \
     -x264-params "tff=1:no-deblock=1" -pix_fmt yuv420p h264_mbaff.264
 
+# H.264 of a source with two fields per frame: field and frame macroblocks,
+# with deblocking between them
+$FF -f lavfi -i "testsrc2=size=320x240:rate=50,tinterlace=mode=interleave_top" \
+    -frames:v 5 -c:v libx264 -bf 2 -flags +ilme+ildct -x264-params "tff=1" \
+    -pix_fmt yuv420p h264_field_macroblocks.264
+
 # H.264 with a cropped right and bottom edge; without deblocking the
 # unfiltered picture equals the decoded one
 $FF -f lavfi -i "testsrc2=size=318x238:rate=25" -frames:v 5 -c:v libx264 \

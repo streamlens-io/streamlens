@@ -1,0 +1,301 @@
+From 0a95fa99f0f030db1b1fca294a309c3b0e868119 Mon Sep 17 00:00:00 2001
+From: Axel Tobieson <ax2070to-s@student.lu.se>
+Date: Fri, 25 Dec 2026 01:54:34 +0100
+Subject: [PATCH] Export the H.264 deblocking strengths
+
+Opt-in side data with the luma bS of every 4x4 block, from the fast and
+the normal path of the loop filter. With the export on, the bS is also
+derived where a low QP makes the filter do nothing.
+---
+ libavcodec/h264_loopfilter.c | 45 ++++++++++++++++++++++++++++++++++++
+ libavcodec/h264_slice.c      | 10 +++++++-
+ libavcodec/h264dec.c         | 25 ++++++++++++++++++++
+ libavcodec/h264dec.h         | 16 +++++++++++++
+ libavutil/frame.h            |  8 +++++++
+ libavutil/side_data.c        |  1 +
+ libavutil/sl_h264_analysis.h | 16 +++++++++++++
+ 7 files changed, 120 insertions(+), 1 deletion(-)
+
+diff --git a/libavcodec/h264_loopfilter.c b/libavcodec/h264_loopfilter.c
+index e2fc886b..eefdeb4d 100644
+--- a/libavcodec/h264_loopfilter.c
++++ b/libavcodec/h264_loopfilter.c
+@@ -231,6 +231,21 @@ static av_always_inline void filter_mb_edgech(uint8_t *pix, int stride,
+     }
+ }
+ 
++/* Streamlens: stores the bS of the four 4x4 blocks along a luma edge. MBAFF
++ * filters some edges once per field; the larger bS stays. */
++static av_noinline void sl_store_edge(const H264Context *h, int mb_x, int mb_y,
++                                      int dir, int edge, const int16_t bS[4])
++{
++    uint8_t *blocks = h->sl_edge_strengths +
++                      (size_t)SL_H264_EDGES_PER_MB * (mb_y * h->mb_width + mb_x);
++
++    for (int i = 0; i < 4; i++) {
++        uint8_t *block = &blocks[dir ? 4 * edge + i : 4 * i + edge];
++        const int left = *block & 15, top = *block >> 4;
++        *block = dir ? left | FFMAX(top, bS[i]) << 4 : FFMAX(left, bS[i]) | top << 4;
++    }
++}
++
+ static av_always_inline void h264_filter_mb_fast_internal(const H264Context *h,
+                                                           H264SliceContext *sl,
+                                                           int mb_x, int mb_y,
+@@ -269,6 +284,18 @@ static av_always_inline void h264_filter_mb_fast_internal(const H264Context *h,
+         static const int16_t bS4[4] = {4,4,4,4};
+         static const int16_t bS3[4] = {3,3,3,3};
+         const int16_t *bSH = FIELD_PICTURE(h) ? bS3 : bS4;
++        if (h->sl_edge_strengths) {
++            if (left_type)
++                sl_store_edge(h, mb_x, mb_y, 0, 0, bS4);
++            if (top_type)
++                sl_store_edge(h, mb_x, mb_y, 1, 0, bSH);
++            for (int edge = 1; edge < 4; edge++) {
++                if (IS_8x8DCT(mb_type) && (edge & 1))
++                    continue;
++                sl_store_edge(h, mb_x, mb_y, 0, edge, bS3);
++                sl_store_edge(h, mb_x, mb_y, 1, edge, bS3);
++            }
++        }
+         if(left_type)
+             filter_mb_edgev( &img_y[4*0<<pixel_shift], linesize, bS4, qp0, a, b, h, 1);
+         if( IS_8x8DCT(mb_type) ) {
+@@ -378,6 +405,8 @@ static av_always_inline void h264_filter_mb_fast_internal(const H264Context *h,
+ 
+ #define FILTER(hv,dir,edge,intra)\
+         if(AV_RN64A(bS[dir][edge])) {                                   \
++            if (h->sl_edge_strengths)                                   \
++                sl_store_edge(h, mb_x, mb_y, dir, edge, bS[dir][edge]); \
+             filter_mb_edge##hv( &img_y[4*edge*(dir?linesize:1<<pixel_shift)], linesize, bS[dir][edge], edge ? qp : qp##dir, a, b, h, intra );\
+             if(chroma){\
+                 if(chroma444){\
+@@ -522,6 +551,8 @@ static av_always_inline void filter_mb_dir(const H264Context *h, H264SliceContex
+                     }
+                     }
+                 }
++                if (h->sl_edge_strengths)
++                    sl_store_edge(h, mb_x, mb_y, dir, 0, bS);
+                 // Do not use s->qscale as luma quantizer because it has not the same
+                 // value in IPCM macroblocks.
+                 qp = (h->cur_pic.qscale_table[mb_xy] + h->cur_pic.qscale_table[mbn_xy] + 1) >> 1;
+@@ -589,6 +620,8 @@ static av_always_inline void filter_mb_dir(const H264Context *h, H264SliceContex
+             // Do not use s->qscale as luma quantizer because it has not the same
+             // value in IPCM macroblocks.
+             if(bS[0]+bS[1]+bS[2]+bS[3]){
++                if (h->sl_edge_strengths)
++                    sl_store_edge(h, mb_x, mb_y, dir, 0, bS);
+                 qp = (h->cur_pic.qscale_table[mb_xy] + h->cur_pic.qscale_table[mbm_xy] + 1) >> 1;
+                 //ff_tlog(h->avctx, "filter mb:%d/%d dir:%d edge:%d, QPy:%d, QPc:%d, QPcn:%d\n", mb_x, mb_y, dir, edge, qp, h->chroma_qp[0], h->cur_pic.qscale_table[mbn_xy]);
+                 ff_tlog(h->avctx, "filter mb:%d/%d dir:%d edge:%d, QPy:%d ls:%d uvls:%d", mb_x, mb_y, dir, edge, qp, linesize, uvlinesize);
+@@ -670,6 +703,8 @@ static av_always_inline void filter_mb_dir(const H264Context *h, H264SliceContex
+             if(bS[0]+bS[1]+bS[2]+bS[3] == 0)
+                 continue;
+         }
++        if (h->sl_edge_strengths && deblock_edge)
++            sl_store_edge(h, mb_x, mb_y, dir, edge, bS);
+ 
+         /* Filter edge */
+         // Do not use s->qscale as luma quantizer because it has not the same
+@@ -774,6 +809,16 @@ void ff_h264_filter_mb(const H264Context *h, H264SliceContext *sl,
+             }
+         }
+ 
++        if (h->sl_edge_strengths) {
++            /* Each 4x4 block has two bS: the rows of a frame macroblock
++             * alternate between the fields at the left, a row of blocks of a
++             * field macroblock is as high as two at the left. */
++            for (i = 0; i < 2; i++) {
++                const int16_t half[4] = { bS[i], bS[2 + i], bS[4 + i], bS[6 + i] };
++                sl_store_edge(h, mb_x, mb_y, 0, 0, half);
++            }
++        }
++
+         mb_qp   = h->cur_pic.qscale_table[mb_xy];
+         mbn0_qp = h->cur_pic.qscale_table[sl->left_mb_xy[0]];
+         mbn1_qp = h->cur_pic.qscale_table[sl->left_mb_xy[1]];
+diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
+index c8ae7325..7b7c346f 100644
+--- a/libavcodec/h264_slice.c
++++ b/libavcodec/h264_slice.c
+@@ -416,6 +416,7 @@ int ff_h264_update_thread_context(AVCodecContext *dst,
+     /* Streamlens: the second field of a picture is decoded by the next thread,
+      * into the side data that this one allocated for the first field. */
+     h->sl_analysis_recs        = h1->sl_analysis_recs;
++    h->sl_edge_strengths       = h1->sl_edge_strengths;
+     h->sl_stages_pred_y        = h1->sl_stages_pred_y;
+     h->sl_stages_pred_cb       = h1->sl_stages_pred_cb;
+     h->sl_stages_pred_cr       = h1->sl_stages_pred_cr;
+@@ -569,6 +570,12 @@ static int h264_frame_start(H264Context *h)
+         h->sl_stages_unfilt_cb = NULL;
+         h->sl_stages_unfilt_cr = NULL;
+     }
++    h->sl_edge_strengths = NULL;
++    if (h->export_sl_loop_filter) {
++        ret = ff_h264_sl_loop_filter_alloc(h, pic);
++        if (ret < 0)
++            return ret;
++    }
+ 
+     h->cur_pic_ptr = pic;
+     ff_h264_unref_picture(&h->cur_pic);
+@@ -2377,7 +2384,8 @@ static int fill_filter_caches(const H264Context *h, H264SliceContext *sl, int mb
+          * and more accurate chroma_qp. */
+         int qp_thresh = sl->qp_thresh; // FIXME strictly we should store qp_thresh for each mb of a slice
+         int qp        = h->cur_pic.qscale_table[mb_xy];
+-        if (qp <= qp_thresh &&
++        /* Streamlens: the bS is wanted also where alpha or beta is 0. */
++        if (!h->sl_edge_strengths && qp <= qp_thresh &&
+             (left_xy[LTOP] < 0 ||
+              ((qp + h->cur_pic.qscale_table[left_xy[LTOP]] + 1) >> 1) <= qp_thresh) &&
+             (top_xy < 0 ||
+diff --git a/libavcodec/h264dec.c b/libavcodec/h264dec.c
+index 04111a34..1b8fec14 100644
+--- a/libavcodec/h264dec.c
++++ b/libavcodec/h264dec.c
+@@ -158,6 +158,7 @@ void ff_h264_free_tables(H264Context *h)
+     av_freep(&h->mb2br_xy);
+ 
+     h->sl_analysis_recs    = NULL;
++    h->sl_edge_strengths   = NULL;
+     h->sl_stages_pred_y    = NULL;
+     h->sl_stages_pred_cb   = NULL;
+     h->sl_stages_pred_cr   = NULL;
+@@ -989,6 +990,29 @@ int ff_h264_sl_stages_alloc(H264Context *h, H264Picture *pic)
+     return 0;
+ }
+ 
++int ff_h264_sl_loop_filter_alloc(H264Context *h, H264Picture *pic)
++{
++    const size_t nb_mb     = (size_t)pic->mb_height * pic->mb_width;
++    const size_t blob_size = sizeof(SLH264AnalysisHeader) + nb_mb * SL_H264_EDGES_PER_MB;
++    AVFrameSideData *sd;
++    SLH264AnalysisHeader *hdr;
++
++    h->sl_edge_strengths = NULL;
++    sd = av_frame_new_side_data(pic->f, AV_FRAME_DATA_SL_H264_LOOP_FILTER, blob_size);
++    if (!sd)
++        return AVERROR(ENOMEM);
++    memset(sd->data, 0, blob_size);
++
++    hdr            = (SLH264AnalysisHeader *)sd->data;
++    hdr->version   = SL_H264_ANALYSIS_VERSION;
++    hdr->mb_width  = pic->mb_width;
++    hdr->mb_height = pic->mb_height;
++    hdr->mb_stride = pic->mb_stride;
++
++    h->sl_edge_strengths = sd->data + sizeof(*hdr);
++    return 0;
++}
++
+ static int output_frame(H264Context *h, AVFrame *dst, H264Picture *srcp)
+ {
+     int ret;
+@@ -1234,6 +1258,7 @@ static const AVOption h264_options[] = {
+     { "noref_gray", "Avoid using gray gap frames as references", OFFSET(noref_gray), AV_OPT_TYPE_BOOL, {.i64 = 1}, 0, 1, VD },
+     { "export_sl_analysis", "Export Streamlens per-MB analysis side data (FF_THREAD_FRAME safe)", OFFSET(export_sl_analysis), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, VD },
+     { "export_sl_stages", "Also export predicted/unfiltered stage planes (needs export_sl_analysis)", OFFSET(export_sl_stages), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, VD },
++    { "export_sl_loop_filter", "Export the Streamlens deblocking edge strengths", OFFSET(export_sl_loop_filter), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, VD },
+     { "sl_decode_order", "Return every picture as soon as it is decoded, in decoding order", OFFSET(sl_decode_order), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, VD },
+     { NULL },
+ };
+diff --git a/libavcodec/h264dec.h b/libavcodec/h264dec.h
+index 0ec77757..5f8cdc16 100644
+--- a/libavcodec/h264dec.h
++++ b/libavcodec/h264dec.h
+@@ -587,6 +587,9 @@ typedef struct H264Context {
+     /** Streamlens: also export predicted/unfiltered stage planes (AVOption
+      *  "export_sl_stages"; costs ~2 frame copies per picture). */
+     int export_sl_stages;
++    /** Streamlens: export the deblocking edge strengths (AVOption
++     *  "export_sl_loop_filter"). */
++    int export_sl_loop_filter;
+     /** Streamlens: return every picture as soon as it is decoded, in decoding
+      *  order (AVOption "sl_decode_order"). */
+     int sl_decode_order;
+@@ -615,6 +618,13 @@ typedef struct H264Context {
+     uint8_t *sl_stages_unfilt_cr;
+     uint32_t sl_stages_luma_stride;
+     uint32_t sl_stages_chroma_stride;
++
++    /**
++     * Pointer into the AV_FRAME_DATA_SL_H264_LOOP_FILTER side data, past the
++     * header; NULL when export_sl_loop_filter is 0. Raster indexed, like
++     * sl_analysis_recs.
++     */
++    uint8_t *sl_edge_strengths;
+ } H264Context;
+ 
+ extern const uint16_t ff_h264_mb_sizes[4];
+@@ -726,6 +736,12 @@ int ff_h264_sl_analysis_alloc(H264Context *h, H264Picture *pic);
+  */
+ int ff_h264_sl_stages_alloc(H264Context *h, H264Picture *pic);
+ 
++/**
++ * Allocate the SL_H264_LOOP_FILTER side data blob on pic->f and set
++ * h->sl_edge_strengths.
++ */
++int ff_h264_sl_loop_filter_alloc(H264Context *h, H264Picture *pic);
++
+ int ff_h264_ref_picture(H264Picture *dst, const H264Picture *src);
+ int ff_h264_replace_picture(H264Picture *dst, const H264Picture *src);
+ void ff_h264_unref_picture(H264Picture *pic);
+diff --git a/libavutil/frame.h b/libavutil/frame.h
+index b9476c93..e1fdb6b1 100644
+--- a/libavutil/frame.h
++++ b/libavutil/frame.h
+@@ -281,6 +281,14 @@ enum AVFrameSideDataType {
+      * are captured; MBAFF planes are zeroed.
+      */
+     AV_FRAME_DATA_SL_H264_STAGES,
++
++    /**
++     * Streamlens H.264 deblocking edge strengths. The payload is a
++     * SLH264AnalysisHeader followed by SL_H264_EDGES_PER_MB bytes per MB in
++     * raster order, as defined in libavutil/sl_h264_analysis.h.
++     * Enabled via the h264 decoder AVOption "export_sl_loop_filter".
++     */
++    AV_FRAME_DATA_SL_H264_LOOP_FILTER,
+ };
+ 
+ enum AVActiveFormatDescription {
+diff --git a/libavutil/side_data.c b/libavutil/side_data.c
+index f3cc2652..a7a7f9b5 100644
+--- a/libavutil/side_data.c
++++ b/libavutil/side_data.c
+@@ -59,6 +59,7 @@ static const AVSideDataDescriptor sd_props[] = {
+     [AV_FRAME_DATA_3D_REFERENCE_DISPLAYS]       = { "3D Reference Displays Information",            AV_SIDE_DATA_PROP_GLOBAL },
+     [AV_FRAME_DATA_SL_H264_ANALYSIS]            = { "Streamlens H.264 per-MB analysis",             AV_SIDE_DATA_PROP_SIZE_DEPENDENT },
+     [AV_FRAME_DATA_SL_H264_STAGES]              = { "Streamlens H.264 stage planes",                AV_SIDE_DATA_PROP_SIZE_DEPENDENT },
++    [AV_FRAME_DATA_SL_H264_LOOP_FILTER]         = { "Streamlens H.264 deblocking edge strengths",   AV_SIDE_DATA_PROP_SIZE_DEPENDENT },
+ };
+ 
+ const AVSideDataDescriptor *av_frame_side_data_desc(enum AVFrameSideDataType type)
+diff --git a/libavutil/sl_h264_analysis.h b/libavutil/sl_h264_analysis.h
+index 387753c3..6cd7042b 100644
+--- a/libavutil/sl_h264_analysis.h
++++ b/libavutil/sl_h264_analysis.h
+@@ -178,4 +178,20 @@ typedef struct SLH264StagesHeader {
+ 
+ #define SL_H264_STAGES_VERSION 1
+ 
++/**
++ * AV_FRAME_DATA_SL_H264_LOOP_FILTER holds the luma bS (8.7.2.1) of the 4x4
++ * blocks of every MB: one byte per block, in raster order within the MB.
++ *
++ *   bits 0-3  vertical edge at the left side of the block
++ *   bits 4-7  horizontal edge at the top side of the block
++ *
++ * 0 where the deblocking filter does not run: no transform or macroblock
++ * edge, or disabled by disable_deblocking_filter_idc.
++ *
++ * In MBAFF frames, a block can have two values at an edge between a frame and
++ * a field macroblock pair, one per field of the neighbour. The larger one is
++ * stored.
++ */
++#define SL_H264_EDGES_PER_MB 16
++
+ #endif /* AVUTIL_SL_H264_ANALYSIS_H */
+-- 
+2.39.5 (Apple Git-154)
+

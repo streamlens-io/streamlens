@@ -2,13 +2,14 @@
  * Streamlens differential thread smoke test: threads=1 vs threads=4 (FF_THREAD_FRAME).
  *
  * Decodes the H.264 file given as argument twice:
- *   - pass 0: thread_count=1, thread_type=FF_THREAD_FRAME, export_sl_analysis=1, export_sl_stages=1
- *   - pass 1: thread_count=4, thread_type=FF_THREAD_FRAME, export_sl_analysis=1, export_sl_stages=1
+ *   - pass 0: thread_count=1, thread_type=FF_THREAD_FRAME, all export_sl_* options on
+ *   - pass 1: thread_count=4, thread_type=FF_THREAD_FRAME, all export_sl_* options on
  *
  * For each frame, compares:
  *   - pixel planes (Y, Cb, Cr): byte-exact
  *   - AV_FRAME_DATA_SL_H264_ANALYSIS blob: byte-exact
  *   - AV_FRAME_DATA_SL_H264_STAGES blob: byte-exact
+ *   - AV_FRAME_DATA_SL_H264_LOOP_FILTER blob: byte-exact, and present
  *
  * Also checks that the chroma stage planes are as high as the chroma planes.
  *
@@ -47,6 +48,8 @@ typedef struct {
     size_t   analysis_size;
     uint8_t *stages;
     size_t   stages_size;
+    uint8_t *loop_filter;
+    size_t   loop_filter_size;
 } FrameCapture;
 
 static void free_frame_capture(FrameCapture *fc)
@@ -59,6 +62,8 @@ static void free_frame_capture(FrameCapture *fc)
     fc->analysis = NULL;
     free(fc->stages);
     fc->stages = NULL;
+    free(fc->loop_filter);
+    fc->loop_filter = NULL;
 }
 
 static void copy_plane(uint8_t **dst, int *w_out, int *h_out,
@@ -122,6 +127,8 @@ static FrameCapture *decode_all(const char *path, int nthreads, int *nframes_out
     if (ret < 0) die("av_opt_set export_sl_analysis", ret);
     ret = av_opt_set_int(dec, "export_sl_stages", 1, AV_OPT_SEARCH_CHILDREN);
     if (ret < 0) die("av_opt_set export_sl_stages", ret);
+    ret = av_opt_set_int(dec, "export_sl_loop_filter", 1, AV_OPT_SEARCH_CHILDREN);
+    if (ret < 0) die("av_opt_set export_sl_loop_filter", ret);
 
     ret = avcodec_open2(dec, codec, NULL);
     if (ret < 0) die("avcodec_open2", ret);
@@ -176,6 +183,8 @@ static FrameCapture *decode_all(const char *path, int nthreads, int *nframes_out
                            AV_FRAME_DATA_SL_H264_ANALYSIS, frm);
             copy_side_data(&fc->stages,   &fc->stages_size,
                            AV_FRAME_DATA_SL_H264_STAGES,   frm);
+            copy_side_data(&fc->loop_filter, &fc->loop_filter_size,
+                           AV_FRAME_DATA_SL_H264_LOOP_FILTER, frm);
             const SLH264StagesHeader *hdr = (const SLH264StagesHeader *)fc->stages;
             if (hdr && hdr->chroma_height < (uint32_t)ch) {
                 fprintf(stderr, "frame %d: chroma stage planes have %u rows, the picture has %d\n",
@@ -266,6 +275,14 @@ int main(int argc, char **argv)
             fprintf(stderr, "frame %d stages: one side missing\n", f);
             mismatches++;
         }
+
+        /* Loop filter blob */
+        if (!a->loop_filter || !b->loop_filter ||
+            a->loop_filter_size != b->loop_filter_size ||
+            memcmp(a->loop_filter, b->loop_filter, a->loop_filter_size) != 0) {
+            fprintf(stderr, "frame %d loop filter: MISMATCH\n", f);
+            mismatches++;
+        }
     }
 
     for (int f = 0; f < nf1; f++) free_frame_capture(&caps1[f]);
@@ -278,6 +295,6 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    printf("\nAll %d frames bit-exact: pixels + analysis + stages. PASS\n", nf1);
+    printf("\nAll %d frames bit-exact: pixels + analysis + stages + loop filter. PASS\n", nf1);
     return 0;
 }

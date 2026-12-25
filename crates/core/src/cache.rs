@@ -136,6 +136,7 @@ mod tests {
                 tus: Vec::new(),
                 stages_supported: true,
                 stages: StagePlanes::default(),
+                loop_filter: None,
             }),
         }
     }
