@@ -337,7 +337,7 @@ impl AuAnalyzer for H264Analyzer {
                 continue;
             }
             let nal_type = NalType::from_raw(nal.bytes[0] & 0x1F);
-            let (rbsp, _) = unescape_rbsp(nal.bytes);
+            let (rbsp, emulation_prevention) = unescape_rbsp(nal.bytes);
             let mut r = BitReader::with_sink(&rbsp, Recorder::default());
             let result: Result<(), crate::Error> = (|| {
                 let header = h264::parse_nal_header(&mut r)?;
@@ -393,8 +393,11 @@ impl AuAnalyzer for H264Analyzer {
                 offset: nal.start_code_offset,
                 size: nal.bytes.len() + (nal.payload_offset - nal.start_code_offset),
                 prefix: nal.payload_offset - nal.start_code_offset,
+                header: 1,
+                is_vcl: nal_type.is_vcl(),
                 inserted: false,
                 tree: r.sink.finish(),
+                emulation_prevention,
                 error: result.err().map(|e| e.to_string()),
             });
         }

@@ -1,10 +1,13 @@
 //! Codec-agnostic access-unit analysis driven by the indexer.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use streamlens_types::FrameType;
 
+use crate::bitread::FieldNode;
 use crate::diag::Diagnostics;
+use crate::nal::{payload_byte_to_rbsp_byte, rbsp_bit_to_payload_bit};
 
 /// One NAL unit inside an access unit (Stream Viewer row).
 #[derive(Debug, Clone)]
@@ -119,12 +122,68 @@ pub struct RecordedNal {
     pub size: usize,
     /// Bytes of start code in front of the NAL.
     pub prefix: usize,
+    /// Bytes of the NAL header.
+    pub header: usize,
+    pub is_vcl: bool,
     /// Not in the analyzed file; see [`NalSummary::inserted`].
     pub inserted: bool,
     pub tree: crate::bitread::FieldTree,
+    /// Emulation prevention bytes, as positions after the start code.
+    pub emulation_prevention: Vec<u32>,
     /// Parse error, if the NAL could not be fully parsed (tree holds the
     /// fields read up to the error).
     pub error: Option<String>,
+}
+
+/// Byte positions here count from the NAL header, after the start code.
+impl RecordedNal {
+    /// The node at `path`: the position at each level of the tree.
+    pub fn field(&self, path: &[usize]) -> Option<&FieldNode> {
+        let (&root, rest) = path.split_first()?;
+        let root = self.tree.roots.get(root)?;
+        rest.iter().try_fold(root, |node, &i| node.children.get(i))
+    }
+
+    /// The bytes that hold bits of `field`, with the emulation prevention
+    /// bytes between them. Empty for a field that is not in the stream.
+    pub fn bytes_of(&self, field: &FieldNode) -> Range<usize> {
+        let byte = |bit| (rbsp_bit_to_payload_bit(bit, &self.emulation_prevention) / 8) as usize;
+        let start = byte(field.bit_offset);
+        match field.bit_len() {
+            0 => start..start,
+            len => start..byte(field.bit_offset + len - 1) + 1,
+        }
+    }
+
+    /// Path of the first field with bits in this byte.
+    pub fn field_at(&self, byte: usize) -> Option<Vec<usize>> {
+        fn find(nodes: &[FieldNode], bits: &Range<u32>) -> Option<Vec<usize>> {
+            nodes.iter().enumerate().find_map(|(i, node)| {
+                let end = node.bit_offset + node.bit_len();
+                let is_hit = node.bit_len() > 0 && node.bit_offset < bits.end && end > bits.start;
+                let mut path = match is_hit {
+                    true => Vec::new(),
+                    false => find(&node.children, bits)?,
+                };
+                path.insert(0, i);
+                Some(path)
+            })
+        }
+        let start = payload_byte_to_rbsp_byte(byte as u32, &self.emulation_prevention)? * 8;
+        find(&self.tree.roots, &(start..start + 8))
+    }
+
+    /// Bytes from the NAL header to the end of the last field.
+    pub fn parsed_bytes(&self) -> usize {
+        let mut nodes = &self.tree.roots;
+        let mut end = 0;
+        while let Some(last) = nodes.last() {
+            end = last.bit_offset + last.bit_len();
+            nodes = &last.children;
+        }
+        let last_bit = end.saturating_sub(1);
+        (rbsp_bit_to_payload_bit(last_bit, &self.emulation_prevention) / 8) as usize + 1
+    }
 }
 
 /// Stream-level properties from the active parameter sets.

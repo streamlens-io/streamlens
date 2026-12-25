@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use streamlens_media::Source;
+use streamlens_syntax::analyzer::RecordedNal;
 
 use crate::cache::{CacheWindow, FrameCache};
 use crate::decode::{DecodeService, DecodedFrame, Pumped};
@@ -21,6 +22,21 @@ pub fn estimated_frame_bytes(index: &StreamIndex, stages: bool) -> usize {
     let image = samples * bps;
     let stage_planes = if stages { 2 * image + 2 * samples } else { 0 };
     image * 3 / 2 + stage_planes
+}
+
+/// The access unit of a frame as the decoder gets it (Annex B), with the
+/// syntax trees of its NALs.
+#[derive(Debug, Default)]
+pub struct RecordedAu {
+    pub data: Vec<u8>,
+    pub nals: Vec<RecordedNal>,
+}
+
+impl RecordedAu {
+    /// The bytes of a NAL, without its start code.
+    pub fn bytes(&self, nal: &RecordedNal) -> &[u8] {
+        &self.data[nal.offset + nal.prefix..nal.offset + nal.size]
+    }
 }
 
 pub struct Session {
@@ -87,11 +103,8 @@ impl Session {
         self.index.get()
     }
 
-    /// Field-level syntax trees of every NAL in the given frame's AU.
-    pub fn headers(
-        &mut self,
-        decode_index: u32,
-    ) -> Result<Vec<streamlens_syntax::analyzer::RecordedNal>, Error> {
+    /// The given frame's AU with the field-level syntax trees of its NALs.
+    pub fn headers(&mut self, decode_index: u32) -> Result<RecordedAu, Error> {
         if self.headers_reader.is_none() {
             self.headers_reader = Some(AuReader::open(self.index.clone())?);
         }
@@ -110,7 +123,10 @@ impl Session {
                     .any(|s| s.inserted && s.offset == nal.offset);
             }
         }
-        Ok(nals)
+        Ok(RecordedAu {
+            data: au.data,
+            nals,
+        })
     }
 
     /// Returns the decoded frame at `decode_index`. On a miss the streaming

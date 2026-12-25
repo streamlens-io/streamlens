@@ -350,7 +350,7 @@ fn h264_field_pairs_are_one_frame() {
         let luma = &frame.image.planes[0];
         assert_eq!((luma[0], luma[32]), rows, "frame {i}");
 
-        let nals = session.headers(i as u32).expect("headers");
+        let nals = session.headers(i as u32).expect("headers").nals;
         let summary: Vec<_> = index.analysis[i]
             .nals
             .iter()

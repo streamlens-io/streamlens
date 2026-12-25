@@ -48,6 +48,16 @@ pub struct FieldNode {
     pub children: Vec<FieldNode>,
 }
 
+impl FieldNode {
+    /// Bits read from the stream; 0 for derived fields and groups.
+    pub fn bit_len(&self) -> u32 {
+        match &self.value {
+            FieldValue::Bytes(bytes) => bytes.len() as u32 * 8,
+            _ => self.bit_width.into(),
+        }
+    }
+}
+
 /// Recorded field tree of one parsed syntax structure.
 #[derive(Debug, Clone, Default)]
 pub struct FieldTree {

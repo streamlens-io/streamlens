@@ -18,7 +18,7 @@ pub use decode::{DecodeService, DecodedFrame};
 pub use index::{IndexProgress, StreamIndex};
 pub use indexer::Indexer;
 pub use playback::{Playback, Step};
-pub use session::{estimated_frame_bytes, Session};
+pub use session::{estimated_frame_bytes, RecordedAu, Session};
 pub use streamlens_media::Source;
 /// The decoded picture buffer, in [`StreamIndex::analysis`].
 pub use streamlens_syntax::analyzer::HeldPicture;
