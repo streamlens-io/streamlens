@@ -117,7 +117,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
     for &i in order.iter().take(MAX_ROWS) {
         let g = &state.groups[i];
         let (label, color) = match g.severity {
-            Severity::Error => ("Error", Color::from_rgb8(0xE5, 0x48, 0x4D)),
+            Severity::Error => ("Error", theme::ERROR),
             Severity::Warning => ("Warning", Color::from_rgb8(0xE5, 0xA0, 0x3C)),
             Severity::Info => ("Info", Color::from_rgb8(0x4D, 0x82, 0xE5)),
         };

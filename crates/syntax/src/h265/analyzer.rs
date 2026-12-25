@@ -5,14 +5,15 @@ use std::collections::HashMap;
 use streamlens_types::FrameType;
 
 use crate::analyzer::{
-    AuAnalyzer, AuSummary, Insertion, NalSummary, ParameterSetStore, RecordedNal, StreamProps,
-    Versions,
+    AuAnalyzer, AuSummary, HeldPicture, Insertion, NalSummary, ParameterSetStore, RecordedNal,
+    StreamProps, Versions,
 };
 use crate::bitread::{BitReader, Recorder};
 use crate::diag::{Diagnostics, Severity};
+use crate::h265::rps::{Dpb, References};
 use crate::h265::sei::SeiPayload;
 use crate::h265::slice::SliceType;
-use crate::h265::{self, poc::PocState, rps::Dpb, NalType, Pps, Sps, Vps};
+use crate::h265::{self, poc::PocState, NalType, Pps, Sps, Vps};
 use crate::nal::{iter_nals, unescape_rbsp};
 
 #[derive(Default)]
@@ -215,7 +216,7 @@ impl AuAnalyzer for H265Analyzer {
         }
 
         // Build ref lists and update DPB (8.3.2 / 8.3.4).
-        let ref_frames = self.dpb.process(
+        let References { lists, held } = self.dpb.process(
             nal_type,
             poc,
             &sh.short_term_rps,
@@ -226,6 +227,13 @@ impl AuAnalyzer for H265Analyzer {
             sps.max_dec_pic_buffering_value() + 1,
             sps.log2_max_pic_order_cnt_lsb,
         );
+
+        for picture in held.iter().filter(|_| !nal_type.is_rasl()) {
+            if let HeldPicture::Missing { name, value } = picture {
+                let message = format!("the reference picture with {name} {value} is missing");
+                diags.push(decode_index, Severity::Error, message);
+            }
+        }
 
         let frame_type = match sh.slice_type {
             SliceType::I => FrameType::I,
@@ -248,7 +256,8 @@ impl AuAnalyzer for H265Analyzer {
             temporal_id,
             slice_qp: sh.slice_qp,
             slice_count,
-            ref_frames,
+            ref_frames: lists,
+            held,
             nals,
         })
     }

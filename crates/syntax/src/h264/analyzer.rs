@@ -209,12 +209,28 @@ impl AuAnalyzer for H264Analyzer {
                 slice_qp: sh.slice_qp,
                 slice_count,
                 ref_frames: Default::default(),
+                held: Default::default(),
                 nals,
             });
         }
 
         let poc = self.poc_state.compute(&sps, &sh, is_idr, is_ref);
+        let missing = match is_idr {
+            true => 0,
+            false => self.dpb.fill_gap(&sps, &sh),
+        };
+        if missing > 0 && !sps.gaps_in_frame_num_value_allowed_flag {
+            let message = format!(
+                "frame_num jumps to {}: {missing} reference pictures missing",
+                sh.frame_num
+            );
+            diags.push(decode_index, Severity::Error, message);
+        }
         let ref_frames = self.dpb.build_ref_lists(&sps, &sh, poc);
+        let held = match is_idr {
+            true => Default::default(),
+            false => self.dpb.held(),
+        };
         let mmco5 = self
             .dpb
             .mark_picture(&sps, &sh, decode_index, poc, is_ref, is_idr);
@@ -278,6 +294,7 @@ impl AuAnalyzer for H264Analyzer {
             slice_qp: sh.slice_qp,
             slice_count,
             ref_frames,
+            held,
             nals,
         })
     }

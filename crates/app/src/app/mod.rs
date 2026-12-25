@@ -548,10 +548,11 @@ fn tab_from_env() -> Tab {
     }
 }
 
-/// Debug/testing hook: STREAMLENS_DOCK=errors
+/// Debug/testing hook: STREAMLENS_DOCK=errors|dpb
 fn dock_from_env() -> Option<DockTab> {
     match std::env::var("STREAMLENS_DOCK").as_deref() {
         Ok("errors") => Some(DockTab::Errors),
+        Ok("dpb") => Some(DockTab::Dpb),
         _ => None,
     }
 }

@@ -9,6 +9,7 @@ use crate::app::Message;
 use crate::theme;
 
 pub mod block;
+pub mod dpb;
 pub mod headers;
 pub mod info;
 pub mod problems;
@@ -57,12 +58,14 @@ pub fn tab_bar(active: Tab) -> Element<'static, Message> {
 pub enum DockTab {
     #[default]
     Errors,
+    Dpb,
 }
 
 impl DockTab {
     pub fn label(&self) -> &'static str {
         match self {
             DockTab::Errors => "Errors",
+            DockTab::Dpb => "DPB",
         }
     }
 }

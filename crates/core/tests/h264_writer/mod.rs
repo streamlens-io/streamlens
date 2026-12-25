@@ -79,8 +79,8 @@ pub struct Picture {
     pub reference: bool,
     pub frame_num: u32,
     pub poc_lsb: u32,
-    /// memory_management_control_operation 5: POC and frame_num restart.
-    pub mmco5: bool,
+    /// The memory_management_control_operations with their arguments.
+    pub mmcos: &'static [u32],
     /// The parity, for a field.
     pub bottom_field: Option<bool>,
     /// num_ref_idx_l0_active of a P picture that copies its first reference;
@@ -112,9 +112,9 @@ pub fn picture(p: Picture) -> Vec<u8> {
     if p.idr {
         slice.u(2, 0); // no_output_of_prior_pics_flag, long_term_reference_flag
     } else if p.reference {
-        slice.u(1, p.mmco5 as u32); // adaptive_ref_pic_marking_mode_flag
-        if p.mmco5 {
-            slice.ue(5);
+        slice.u(1, !p.mmcos.is_empty() as u32); // adaptive_ref_pic_marking_mode_flag
+        if !p.mmcos.is_empty() {
+            p.mmcos.iter().for_each(|&v| slice.ue(v));
             slice.ue(0);
         }
     }

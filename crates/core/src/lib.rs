@@ -20,6 +20,8 @@ pub use indexer::Indexer;
 pub use playback::{Playback, Step};
 pub use session::{estimated_frame_bytes, Session};
 pub use streamlens_media::Source;
+/// The decoded picture buffer, in [`StreamIndex::analysis`].
+pub use streamlens_syntax::analyzer::HeldPicture;
 /// The problems the index found.
 pub use streamlens_syntax::diag::{Diagnostic, Severity};
 /// Syntax trees for the Headers panel; re-exported so the UI depends on

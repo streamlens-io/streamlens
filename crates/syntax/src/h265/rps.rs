@@ -4,6 +4,7 @@
 //! sample storage. Reference lists are built from the ShortTermRefPicSet and
 //! LT entries of each slice header.
 
+use crate::analyzer::HeldPicture;
 use crate::h265::slice::{LtEntry, SliceType};
 use crate::h265::sps::ShortTermRefPicSet;
 use crate::h265::NalType;
@@ -12,13 +13,21 @@ use crate::h265::NalType;
 struct Pic {
     decode_index: u32,
     poc: i32,
-    long_term: bool,
 }
 
 #[derive(Debug, Default)]
 pub struct Dpb {
     pics: Vec<Pic>,
     decode_index: u32,
+}
+
+/// What a picture can refer to.
+pub struct References {
+    /// Decode indices of L0 and L1.
+    pub lists: [Vec<u32>; 2],
+    /// The pictures of the reference picture set; the missing ones only when
+    /// the picture itself uses them.
+    pub held: Box<[HeldPicture]>,
 }
 
 /// Reference picture sets derived for one picture (8.3.2).
@@ -55,7 +64,7 @@ impl Dpb {
         ref_pic_list_mod: &[Vec<u32>; 2],
         sps_max_dec_pic_buffering: u32,
         log2_max_poc_lsb: u8,
-    ) -> [Vec<u32>; 2] {
+    ) -> References {
         // Index of the picture being processed; bump only after storing it
         // (incrementing first shifted every stored index by one, so each
         // frame appeared to reference itself).
@@ -76,11 +85,11 @@ impl Dpb {
         let sets = self.derive_rps(poc, rps, lt_entries, log2_max_poc_lsb);
 
         // Build default ref lists (8.3.4).
-        let ref_lists =
-            self.build_ref_lists(&sets, slice_type, num_ref_idx_active, ref_pic_list_mod);
+        let lists = self.build_ref_lists(&sets, slice_type, num_ref_idx_active, ref_pic_list_mod);
 
         // Remove pictures not in any reference set (8.3.2 "no longer needed").
         self.evict(&sets, sps_max_dec_pic_buffering);
+        let held = self.held(&sets, lt_entries);
 
         // Add current picture to DPB as short-term reference.
         // (For sub-layer non-ref _N types, the picture is still stored for
@@ -88,10 +97,35 @@ impl Dpb {
         self.pics.push(Pic {
             decode_index: di,
             poc,
-            long_term: false,
         });
 
-        ref_lists
+        References { lists, held }
+    }
+
+    fn held(&self, sets: &RefPicSets, lt_entries: &[LtEntry]) -> Box<[HeldPicture]> {
+        let is_long_term = |poc| sets.lt_curr.contains(&Some(poc)) || sets.lt_foll.contains(&poc);
+        let decoded = self.pics.iter().map(|p| HeldPicture::Decoded {
+            decode_index: p.decode_index,
+            long_term: is_long_term(p.poc),
+        });
+        let short_term = sets.st_curr_before.iter().chain(&sets.st_curr_after);
+        let short_term = short_term.map(|&poc| (Some(poc), 0));
+        let long_term = lt_entries.iter().filter(|e| e.used_by_curr);
+        let long_term = sets.lt_curr.iter().copied().zip(long_term);
+        let missing = short_term
+            .chain(long_term.map(|(poc, e)| (poc, e.poc_lsb as i32)))
+            .filter(|(poc, _)| !self.pics.iter().any(|p| Some(p.poc) == *poc))
+            .map(|(poc, lsb)| match poc {
+                Some(value) => HeldPicture::Missing {
+                    name: "PicOrderCntVal",
+                    value,
+                },
+                None => HeldPicture::Missing {
+                    name: "slice_pic_order_cnt_lsb",
+                    value: lsb,
+                },
+            });
+        decoded.chain(missing).collect()
     }
 
     fn derive_rps(
@@ -223,7 +257,6 @@ impl Dpb {
             if let Some(oldest) = self
                 .pics
                 .iter()
-                .filter(|p| !p.long_term)
                 .min_by_key(|p| p.decode_index)
                 .map(|p| p.decode_index)
             {
@@ -254,7 +287,7 @@ mod tests {
             ..Default::default()
         };
         let lists = [modification.to_vec(), Vec::new()];
-        let [l0, _] = dpb.process(
+        let References { lists: [l0, _], .. } = dpb.process(
             NalType::TrailR,
             poc,
             &rps,

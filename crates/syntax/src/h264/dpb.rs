@@ -6,12 +6,15 @@
 //! frames: they feed the BarChart reference arrows and
 //! `FrameRecord::ref_frames`.
 
-use crate::h264::slice::{Mmco, RefListMod, SliceType};
+use crate::analyzer::HeldPicture;
+use crate::h264::slice::{RefListMod, SliceType};
 use crate::h264::{SliceHeader, Sps};
 
 #[derive(Debug, Clone)]
 struct Pic {
-    decode_index: u32,
+    /// `None` for a frame that only a gap in frame_num makes known
+    /// ("non-existing", 8.2.5.2).
+    decode_index: Option<u32>,
     frame_num: u32,
     poc: i32,
     long_term: bool,
@@ -38,21 +41,70 @@ struct Entry<'a> {
 #[derive(Debug, Default)]
 pub struct Dpb {
     pics: Vec<Pic>,
-    max_long_term_idx_plus1: u32,
+    /// PrevRefFrameNum (7.4.3); `None` before the first picture.
+    prev_ref_frame_num: Option<u32>,
 }
 
 impl Dpb {
+    /// 8.2.5.2: when frame_num is not the next one, the frames between take
+    /// the place of older ones. Call for each new frame that is not an IDR,
+    /// before anything else. Returns how many frames are missing.
+    pub fn fill_gap(&mut self, sps: &Sps, sh: &SliceHeader) -> u32 {
+        let max = 1u32 << sps.log2_max_frame_num;
+        let prev = self.prev_ref_frame_num.unwrap_or(sh.frame_num) % max;
+        if sh.frame_num == prev {
+            return 0;
+        }
+        let missing = (sh.frame_num + max - prev - 1) % max;
+        if missing > 0 {
+            self.prev_ref_frame_num = Some((sh.frame_num + max - 1) % max);
+        }
+        // Older ones than these slide out again.
+        let kept = missing.min(sps.max_num_ref_frames.max(1));
+        for i in (1..=kept).rev() {
+            let frame_num = (sh.frame_num + max - i) % max;
+            self.slide(sps, frame_num);
+            self.pics.push(Pic {
+                decode_index: None,
+                frame_num,
+                poc: 0,
+                long_term: false,
+                long_term_idx: 0,
+                fields: [true; 2],
+            });
+        }
+        missing
+    }
+
+    /// The pictures marked as used for reference.
+    pub fn held(&self) -> Box<[HeldPicture]> {
+        let held = |p: &Pic| match p.decode_index {
+            Some(decode_index) => HeldPicture::Decoded {
+                decode_index,
+                long_term: p.long_term,
+            },
+            None => HeldPicture::Missing {
+                name: "frame_num",
+                value: p.frame_num as i32,
+            },
+        };
+        self.pics.iter().map(held).collect()
+    }
+
     /// Builds reference lists L0/L1 for a slice, before its picture is added.
     /// Returns the decode-order indices of the frames in the first
     /// num_ref_idx_active entries; with field decoding each frame once.
     pub fn build_ref_lists(&self, sps: &Sps, sh: &SliceHeader, cur_poc: i32) -> [Vec<u32>; 2] {
         // Frame decoding uses only frames with both fields marked (8.2.4.2).
         let usable = |p: &&Pic| sh.field_pic_flag || p.is_frame();
+        // A B slice does not count non-existing frames (8.2.4.2.3).
+        let counts = |p: &&Pic| sh.slice_type != SliceType::B || p.decode_index.is_some();
         let short: Vec<&Pic> = self
             .pics
             .iter()
             .filter(|p| !p.long_term)
             .filter(usable)
+            .filter(counts)
             .collect();
         let long: Vec<&Pic> = {
             let mut v: Vec<&Pic> = self
@@ -70,7 +122,7 @@ impl Dpb {
             SliceType::P | SliceType::Sp => {
                 // 8.2.4.2.1, 8.2.4.2.2: short-term by FrameNumWrap descending.
                 let mut s = short;
-                s.sort_by_key(|p| std::cmp::Reverse(self.frame_num_wrap(p, sh, sps)));
+                s.sort_by_key(|p| std::cmp::Reverse(frame_num_wrap(p, sh.frame_num, sps)));
                 lists[0] = entries(&s, &long, sh);
             }
             SliceType::B => {
@@ -100,9 +152,9 @@ impl Dpb {
         for (i, mut list) in lists.into_iter().enumerate() {
             apply_modifications(&mut list, &sh.ref_list_mods[i], sh, sps);
             list.truncate(sh.num_ref_idx_active[i] as usize);
-            for e in list {
-                if !sh.field_pic_flag || !out[i].contains(&e.pic.decode_index) {
-                    out[i].push(e.pic.decode_index);
+            for decode_index in list.iter().filter_map(|e| e.pic.decode_index) {
+                if !sh.field_pic_flag || !out[i].contains(&decode_index) {
+                    out[i].push(decode_index);
                 }
             }
         }
@@ -120,7 +172,9 @@ impl Dpb {
         is_ref: bool,
         is_idr: bool,
     ) -> bool {
-        let mut mmco5 = false;
+        if is_ref {
+            self.prev_ref_frame_num = Some(sh.frame_num);
+        }
         let fields = if sh.field_pic_flag {
             [!sh.bottom_field_flag, sh.bottom_field_flag]
         } else {
@@ -131,7 +185,7 @@ impl Dpb {
             if is_ref {
                 let long_term = sh.idr_marking.map(|(_, lt)| lt).unwrap_or(false);
                 self.pics.push(Pic {
-                    decode_index,
+                    decode_index: Some(decode_index),
                     frame_num: sh.frame_num,
                     poc,
                     long_term,
@@ -142,64 +196,65 @@ impl Dpb {
             return false;
         }
 
-        if is_ref {
-            if sh.adaptive_ref_pic_marking {
-                mmco5 = self.apply_mmcos(&sh.mmcos, sh, sps);
-            } else {
-                // Sliding window (8.2.5.3): evict oldest short-term when full.
-                let num_short = self.pics.iter().filter(|p| !p.long_term).count();
-                let num_long = self.pics.iter().filter(|p| p.long_term).count();
-                if num_short + num_long >= sps.max_num_ref_frames.max(1) as usize {
-                    if let Some(oldest) = self
-                        .pics
-                        .iter()
-                        .filter(|p| !p.long_term)
-                        .min_by_key(|p| self.frame_num_wrap(p, sh, sps))
-                        .map(|p| p.decode_index)
-                    {
-                        self.pics.retain(|p| p.decode_index != oldest);
-                    }
-                }
-            }
-            self.pics.push(Pic {
-                decode_index,
-                frame_num: if mmco5 { 0 } else { sh.frame_num },
-                poc: if mmco5 { 0 } else { poc },
-                long_term: false,
-                long_term_idx: 0,
-                fields,
-            });
+        if !is_ref {
+            return false;
         }
+        let mut marking = Marking::default();
+        if sh.adaptive_ref_pic_marking {
+            marking = self.apply_mmcos(sh, sps, decode_index);
+        } else {
+            self.slide(sps, sh.frame_num);
+        }
+        let mmco5 = marking.mmco5;
+        if mmco5 {
+            self.prev_ref_frame_num = Some(0);
+        }
+        self.pics.push(Pic {
+            decode_index: Some(decode_index),
+            frame_num: if mmco5 { 0 } else { sh.frame_num },
+            poc: if mmco5 { 0 } else { poc },
+            long_term: marking.long_term_idx.is_some(),
+            long_term_idx: marking.long_term_idx.unwrap_or(0),
+            fields,
+        });
         mmco5
+    }
+
+    /// Sliding window (8.2.5.3): evicts the oldest short-term picture when
+    /// all places are taken.
+    fn slide(&mut self, sps: &Sps, frame_num: u32) {
+        if self.pics.len() < sps.max_num_ref_frames.max(1) as usize {
+            return;
+        }
+        let short = self.pics.iter().enumerate().filter(|(_, p)| !p.long_term);
+        let oldest = short.min_by_key(|(_, p)| frame_num_wrap(p, frame_num, sps));
+        if let Some((oldest, _)) = oldest {
+            self.pics.remove(oldest);
+        }
     }
 
     /// 8.2.5 for the second field of the picture that was marked last. The
     /// sliding window does not apply to it (8.2.5.3).
     pub fn mark_second_field(&mut self, sps: &Sps, sh: &SliceHeader, decode_index: u32) {
-        self.apply_mmcos(&sh.mmcos, sh, sps);
+        let marking = self.apply_mmcos(sh, sps, decode_index);
         let mut pics = self.pics.iter_mut();
-        if let Some(p) = pics.find(|p| p.decode_index == decode_index) {
+        if let Some(p) = pics.find(|p| p.decode_index == Some(decode_index)) {
             p.fields[sh.bottom_field_flag as usize] = true;
+            if let Some(idx) = marking.long_term_idx {
+                (p.long_term, p.long_term_idx) = (true, idx);
+            }
         }
     }
 
-    fn frame_num_wrap(&self, p: &Pic, sh: &SliceHeader, sps: &Sps) -> i64 {
-        let max = 1i64 << sps.log2_max_frame_num;
-        if p.frame_num as i64 > sh.frame_num as i64 {
-            p.frame_num as i64 - max
-        } else {
-            p.frame_num as i64
-        }
-    }
-
-    fn apply_mmcos(&mut self, mmcos: &[Mmco], sh: &SliceHeader, sps: &Sps) -> bool {
-        let mut mmco5 = false;
+    /// Applies the operations of the picture `current` to the others.
+    fn apply_mmcos(&mut self, sh: &SliceHeader, sps: &Sps, current: u32) -> Marking {
+        let mut marking = Marking::default();
         // picNumX (8.2.5.4.1) as frame_num and the fields it names.
         let short_term = |difference_of_pic_nums_minus1: u32| {
             let pic_num = curr_pic_num(sh) - (difference_of_pic_nums_minus1 as i64 + 1);
             named_fields(pic_num.rem_euclid(max_pic_num(sh, sps)), sh)
         };
-        for m in mmcos {
+        for m in &sh.mmcos {
             match m.op {
                 1 => {
                     let (frame_num, fields) = short_term(m.args[0]);
@@ -211,31 +266,36 @@ impl Dpb {
                 }
                 3 => {
                     let (frame_num, _) = short_term(m.args[0]);
-                    for p in &mut self.pics {
-                        if !p.long_term && p.frame_num as i64 == frame_num {
-                            p.long_term = true;
-                            p.long_term_idx = m.args[1];
-                        }
+                    let idx = m.args[1];
+                    let is_named = |p: &Pic| p.frame_num as i64 == frame_num;
+                    // Another picture loses the index; the second field of
+                    // the same one gets it too (8.2.5.4.3).
+                    self.pics
+                        .retain(|p| !p.long_term || p.long_term_idx != idx || is_named(p));
+                    let mut pics = self.pics.iter_mut();
+                    if let Some(p) = pics.find(|p| !p.long_term && is_named(p)) {
+                        (p.long_term, p.long_term_idx) = (true, idx);
                     }
                 }
                 4 => {
-                    self.max_long_term_idx_plus1 = m.args[0];
-                    let max = self.max_long_term_idx_plus1;
+                    let max = m.args[0];
                     self.pics.retain(|p| !p.long_term || p.long_term_idx < max);
                 }
                 5 => {
                     self.pics.clear();
-                    mmco5 = true;
+                    marking.mmco5 = true;
                 }
                 6 => {
-                    // Current picture becomes long-term; handled by caller's
-                    // push (approximation: mark after push is not needed for
-                    // analysis purposes).
+                    let idx = m.args[1];
+                    let is_current = |p: &Pic| p.decode_index == Some(current);
+                    self.pics
+                        .retain(|p| !p.long_term || p.long_term_idx != idx || is_current(p));
+                    marking.long_term_idx = Some(idx);
                 }
                 _ => {}
             }
         }
-        mmco5
+        marking
     }
 
     /// Marks `fields` of the matching pictures as unused for reference.
@@ -246,6 +306,24 @@ impl Dpb {
             }
         }
         self.pics.retain(|p| p.fields != [false; 2]);
+    }
+}
+
+/// What the MMCOs say about the picture that has them.
+#[derive(Default)]
+struct Marking {
+    mmco5: bool,
+    /// MMCO 6: it becomes a long-term picture.
+    long_term_idx: Option<u32>,
+}
+
+/// FrameNumWrap (8-27) for a current picture with `frame_num`.
+fn frame_num_wrap(p: &Pic, frame_num: u32, sps: &Sps) -> i64 {
+    let max = 1i64 << sps.log2_max_frame_num;
+    if p.frame_num > frame_num {
+        p.frame_num as i64 - max
+    } else {
+        p.frame_num as i64
     }
 }
 

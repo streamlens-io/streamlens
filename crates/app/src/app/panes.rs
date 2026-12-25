@@ -9,11 +9,15 @@ use crate::widgets::frame_view::{self, ColorMatrix, FrameView, Zoom};
 
 use super::{App, DiffMode, Message, Stage};
 
+fn no_stream() -> Element<'static, Message> {
+    container(text("no stream").size(13)).padding(10).into()
+}
+
 impl App {
     pub(super) fn side_pane(&self) -> Element<'_, Message> {
         let bar = panels::tab_bar(self.tab);
         let body: Element<'_, Message> = match (&self.index, self.tab) {
-            (None, _) => container(text("no stream").size(13)).padding(10).into(),
+            (None, _) => no_stream(),
             (Some(index), Tab::Info) => panels::info::view(index, self.current),
             (Some(index), Tab::Stream) => panels::stream::view(index, self.current),
             (Some(_), Tab::Headers) => {
@@ -29,6 +33,10 @@ impl App {
     pub(super) fn dock_pane(&self) -> Element<'_, Message> {
         match self.dock {
             DockTab::Errors => panels::problems::view(&self.problems).map(Message::Problems),
+            DockTab::Dpb => match &self.index {
+                Some(index) => panels::dpb::view(index, self.current),
+                None => no_stream(),
+            },
         }
     }
 
