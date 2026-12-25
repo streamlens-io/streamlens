@@ -4,8 +4,10 @@
 use streamlens_syntax::analyzer::RecordedNal;
 use streamlens_syntax::bitread::BitReader;
 use streamlens_syntax::diag::{Diagnostics, Severity};
-use streamlens_syntax::h265::{pps::parse_pps, H265Analyzer, NalType};
-use streamlens_syntax::nal::iter_nals;
+use streamlens_syntax::h265::{
+    pps::parse_pps, slice::parse_slice_header, sps::parse_sps, H265Analyzer, NalHeader, NalType,
+};
+use streamlens_syntax::nal::{iter_nals, unescape_rbsp};
 use streamlens_syntax::{AuAnalyzer, AuSummary};
 use streamlens_types::FrameType;
 
@@ -277,4 +279,46 @@ fn a_layer_above_the_declared_ones_is_a_warning() {
     let found = &diags.items[0];
     assert_eq!((found.decode_index, found.severity), (1, Severity::Warning));
     assert!(found.message.starts_with("TemporalId 2 is higher"));
+}
+
+/// 7.3.6.1: the entry points and the header extension come after the part that
+/// a dependent slice segment leaves out.
+#[test]
+fn dependent_slice_segment_header_has_entry_points() {
+    let data = fixture();
+    let payload = |wanted| {
+        let nal = iter_nals(&data).find(|n| (n.bytes[0] >> 1) & 0x3F == wanted);
+        unescape_rbsp(&nal.unwrap().bytes[2..]).0
+    };
+    let sps = parse_sps(&mut BitReader::new(&payload(33))).unwrap();
+    let mut pps = parse_pps(&mut BitReader::new(&payload(34))).unwrap();
+    pps.dependent_slice_segments_enabled_flag = true;
+    pps.entropy_coding_sync_enabled_flag = true;
+    pps.slice_segment_header_extension_present_flag = true;
+
+    let fields = [
+        "0",        // first_slice_segment_in_pic_flag
+        "1",        // slice_pic_parameter_set_id 0
+        "1",        // dependent_slice_segment_flag
+        "00101",    // slice_segment_address 5, of 20 CTBs
+        "011",      // num_entry_point_offsets 2
+        "0001000",  // offset_len_minus1 7
+        "01100100", // entry_point_offset_minus1
+        "01100101", "010", // slice_segment_header_extension_length 1
+        "10101010", "100", // byte_alignment()
+    ];
+    let bits: Vec<u8> = fields.concat().bytes().map(|b| b - b'0').collect();
+    let bytes: Vec<u8> = bits
+        .chunks(8)
+        .map(|byte| byte.iter().fold(0, |n, bit| n << 1 | bit))
+        .collect();
+    let mut r = BitReader::new(&bytes);
+    let nal = NalHeader {
+        nal_type: NalType::TrailR,
+        nuh_layer_id: 0,
+        temporal_id: 0,
+    };
+    let header = parse_slice_header(&mut r, nal, &sps, &pps).unwrap();
+    assert!(header.dependent);
+    assert_eq!(r.bit_pos(), bits.len() - 3);
 }

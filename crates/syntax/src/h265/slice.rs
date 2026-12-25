@@ -105,6 +105,7 @@ pub fn parse_slice_header<S: FieldSink>(
         if dependent {
             // Dependent slice segment: most header fields are inferred from the
             // preceding independent segment. Return a placeholder.
+            parse_slice_header_end(r, pps)?;
             return Ok(SliceHeader {
                 first_slice_segment_in_pic_flag,
                 dependent: true,
@@ -342,23 +343,7 @@ pub fn parse_slice_header<S: FieldSink>(
             r.flag("slice_loop_filter_across_slices_enabled_flag")?;
         }
 
-        // Entry points (for tiles/WPP).
-        if pps.tiles_enabled_flag || pps.entropy_coding_sync_enabled_flag {
-            let num_entry = r.ue("num_entry_point_offsets")?;
-            if num_entry > 0 {
-                let offset_len = r.ue_max("offset_len_minus1", 31)? as u8 + 1;
-                for _ in 0..num_entry {
-                    r.u(offset_len, "entry_point_offset_minus1")?;
-                }
-            }
-        }
-
-        if pps.slice_segment_header_extension_present_flag {
-            let ext_len = r.ue("slice_segment_header_extension_length")?;
-            for _ in 0..ext_len {
-                r.u(8, "slice_segment_header_extension_data_byte")?;
-            }
-        }
+        parse_slice_header_end(r, pps)?;
 
         Ok(SliceHeader {
             first_slice_segment_in_pic_flag,
@@ -378,6 +363,29 @@ pub fn parse_slice_header<S: FieldSink>(
             temporal_id: nal.temporal_id,
         })
     })
+}
+
+/// The part of slice_segment_header() that dependent slice segments also have
+/// (7.3.6.1).
+fn parse_slice_header_end<S: FieldSink>(r: &mut BitReader<'_, S>, pps: &Pps) -> Result<(), Error> {
+    // Entry points (for tiles/WPP).
+    if pps.tiles_enabled_flag || pps.entropy_coding_sync_enabled_flag {
+        let num_entry = r.ue("num_entry_point_offsets")?;
+        if num_entry > 0 {
+            let offset_len = r.ue_max("offset_len_minus1", 31)? as u8 + 1;
+            for _ in 0..num_entry {
+                r.u(offset_len, "entry_point_offset_minus1")?;
+            }
+        }
+    }
+
+    if pps.slice_segment_header_extension_present_flag {
+        let ext_len = r.ue("slice_segment_header_extension_length")?;
+        for _ in 0..ext_len {
+            r.u(8, "slice_segment_header_extension_data_byte")?;
+        }
+    }
+    Ok(())
 }
 
 fn parse_pred_weight_table<S: FieldSink>(
