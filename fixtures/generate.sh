@@ -39,6 +39,13 @@ $FF -f lavfi -i "$SRC" -frames:v 5 -c:v libx264 -pix_fmt yuv422p10le \
     -bsf:v h264_metadata=crop_left=6:crop_right=10:crop_top=20:crop_bottom=4 \
     h264_422_10bit.264
 
+# H.264 with lossless macroblocks, and 10-bit 4:4:4 without deblocking: the
+# decoded samples next to a block are those that it is predicted from
+$FF -f lavfi -i "$SRC" -frames:v 3 -c:v libx264 -qp 0 -pix_fmt yuv420p \
+    h264_lossless.264
+$FF -f lavfi -i "$SRC" -frames:v 3 -c:v libx264 -x264-params "no-deblock=1" \
+    -pix_fmt yuv444p10le h264_444_10bit.264
+
 # H.264 in MPEG-TS
 $FF -f lavfi -i "$SRC" -c:v libx264 -profile:v main -bf 2 -g 25 \
     -pix_fmt yuv420p -f mpegts h264.ts
@@ -131,6 +138,12 @@ rm "$LISTS"
 # HEVC with transform-skip blocks in inter pictures
 $FF -f lavfi -i "$SRC" -frames:v 5 -c:v libx265 -x265-params "qp=34:tskip=1" \
     -pix_fmt yuv420p hevc_transform_skip.265
+
+# HEVC with lossless coding units, and 10-bit without in-loop filters
+$FF -f lavfi -i "$SRC" -frames:v 3 -c:v libx265 -x265-params "lossless=1" \
+    -pix_fmt yuv420p hevc_lossless.265
+$FF -f lavfi -i "$SRC" -frames:v 3 -c:v libx265 \
+    -x265-params "no-deblock=1:sao=0" -pix_fmt yuv420p10le hevc_10bit_unfiltered.265
 
 # SEI messages from the encoders: HRD timing, HDR metadata, frame packing,
 # decoded picture hashes and user data (1 s each)

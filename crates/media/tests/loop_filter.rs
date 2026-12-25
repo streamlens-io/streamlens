@@ -176,6 +176,7 @@ pub fn check(picture: &Picture) -> Checked {
 pub const CAPTURE: Capture = Capture {
     stages: true,
     loop_filter: true,
+    coefficients: false,
 };
 
 fn check_fixture(name: &str) -> Checked {

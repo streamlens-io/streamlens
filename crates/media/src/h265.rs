@@ -3,12 +3,13 @@
 //! planes).
 
 use streamlens_types::analysis::{
-    ArenaRange, BlockBits, Capture, CodingUnit, FrameAnalysis, InterInfo, IntraInfo, LoopFilter,
-    MotionVector, PlanarImage, PredMode, PredictionUnit, Rect, Sao, SignedImage, StagePlanes,
-    Subsampling, SuperBlock, TransformUnit,
+    ArenaRange, BlockBits, Capture, CodingUnit, CoefficientPlane, FrameAnalysis, InterInfo,
+    IntraInfo, LoopFilter, MotionVector, PlanarImage, PredMode, PredictionUnit, Rect, Sao,
+    SignedImage, StagePlanes, Subsampling, SuperBlock, TransformUnit,
 };
 use streamlens_types::frame::Codec;
 
+use crate::coefficients::compress;
 use crate::crop::CropWindow;
 use crate::decode::{Decoder, Picture};
 use crate::ffi::de265::*;
@@ -30,7 +31,7 @@ impl H265Decoder {
         if ctx.is_null() {
             return Err(Error::Decoder("de265_new_decoder returned null".into()));
         }
-        enable_internals_params(ctx, capture.stages);
+        enable_internals_params(ctx, capture);
         Ok(Self { ctx, capture })
     }
 
@@ -152,6 +153,9 @@ unsafe fn extract_picture(img: *const de265_image, capture: Capture) -> Result<P
     if capture.loop_filter {
         analysis.loop_filter = Some(read_loop_filter(img, window, analysis.superblock_size));
     }
+    if capture.coefficients {
+        analysis.coefficients = Some(read_coefficients(img, window, subsampling));
+    }
     Ok(Picture {
         tag,
         image,
@@ -159,21 +163,23 @@ unsafe fn extract_picture(img: *const de265_image, capture: Capture) -> Result<P
     })
 }
 
-fn enable_internals_params(ctx: *mut de265_decoder_context, stages: bool) {
-    if !stages {
-        return;
-    }
-    unsafe {
-        de265_internals_set_parameter_bool(
-            ctx,
+fn enable_internals_params(ctx: *mut de265_decoder_context, capture: Capture) {
+    for (param, on) in [
+        (
             de265_internals_param_DE265_INTERNALS_DECODER_PARAM_SAVE_PREDICTION,
-            1,
-        );
-        de265_internals_set_parameter_bool(
-            ctx,
+            capture.stages,
+        ),
+        (
             de265_internals_param_DE265_INTERNALS_DECODER_PARAM_SAVE_UNFILTERED,
-            1,
-        );
+            capture.stages,
+        ),
+        (
+            de265_internals_param_DE265_INTERNALS_DECODER_PARAM_SAVE_TR_COEFF,
+            capture.coefficients,
+        ),
+    ] {
+        // SAFETY: `ctx` is valid and has not decoded anything yet.
+        unsafe { de265_internals_set_parameter_bool(ctx, param, on as i32) };
     }
 }
 
@@ -222,6 +228,26 @@ unsafe fn read_internals_plane_8bit(
         subsampling,
         planes,
     })
+}
+
+unsafe fn read_coefficients(
+    img: *const de265_image,
+    window: CropWindow,
+    subsampling: Subsampling,
+) -> Vec<CoefficientPlane> {
+    let planes = if subsampling == Subsampling::Cs400 {
+        1
+    } else {
+        3
+    };
+    let read = |p: usize| {
+        let (mut stride, mut w, mut h) = (0i32, 0i32, 0i32);
+        let data = de265_internals_get_coefficients(img, p as i32, &mut stride, &mut w, &mut h);
+        let rows = (0..h as usize)
+            .map(|y| std::slice::from_raw_parts(data.add(y * stride as usize), w as usize));
+        compress(rows, window.plane_origin(subsampling, p))
+    };
+    (0..planes).map(read).collect()
 }
 
 unsafe fn read_loop_filter(
@@ -447,7 +473,6 @@ fn build_analysis(
             predicted,
             unfiltered,
             residual,
-            coefficients: None,
         }
     } else {
         // 10-bit: planes not filled (8-bit Main profile coverage only).
@@ -535,6 +560,7 @@ fn build_analysis(
         stages_supported: bit_depth <= 8,
         stages,
         loop_filter: None,
+        coefficients: None,
     }
 }
 
@@ -924,6 +950,7 @@ fn collect_tus(
         });
         out.extend(visible.map(|rect| TransformUnit {
             rect,
+            size: size as u8,
             depth,
             cbf_luma: nonzero,
             // libde265 internals don't expose chroma coded-block flags.

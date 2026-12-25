@@ -6,6 +6,8 @@
 //! [`PredictionUnit`]s, its 4x4/8x8 transforms [`TransformUnit`]s); an HEVC
 //! CTU is a [`SuperBlock`] whose quadtree leaves are the coding units.
 
+use std::ops::Range;
+
 use crate::frame::Codec;
 
 /// The costly parts of the analysis, which the decoders capture on request.
@@ -15,6 +17,8 @@ pub struct Capture {
     pub stages: bool,
     /// [`FrameAnalysis::loop_filter`].
     pub loop_filter: bool,
+    /// [`FrameAnalysis::coefficients`].
+    pub coefficients: bool,
 }
 
 /// Pixel-space rectangle (luma coordinates).
@@ -83,6 +87,9 @@ pub struct PredictionUnit {
 #[derive(Debug, Clone)]
 pub struct TransformUnit {
     pub rect: Rect,
+    /// Width and height of the whole block; `rect` is smaller where the
+    /// picture is cropped. See [`FrameAnalysis::transform_block`].
+    pub size: u8,
     pub depth: u8,
     pub cbf_luma: bool,
     /// Chroma coded-block flags; `None` when the decoder doesn't report
@@ -204,8 +211,62 @@ pub struct StagePlanes {
     /// Reconstruction before in-loop filtering (deblock/SAO).
     pub unfiltered: Option<PlanarImage>,
     pub residual: Option<SignedImage>,
-    /// Dequantized transform coefficients.
-    pub coefficients: Option<SignedImage>,
+}
+
+/// The non-zero transform coefficients of one plane, in compressed rows.
+///
+/// They are dequantized: what goes into the inverse transform. Coefficient
+/// (u, v) of the transform block at (x, y) is at (x + u, y + v); u is the
+/// horizontal frequency. Blocks without a transform (H.265 transform skip,
+/// lossless blocks of both codecs) have the values that are coded there
+/// instead, at the position (u, v) that they are coded for: scaled for
+/// transform skip, before a rotation or RDPCM.
+///
+/// H.264: the DC coefficients of Intra 16x16 luma and of chroma have a
+/// transform of their own. The table has its scaled result, which is the DC of
+/// the 4x4 blocks. Blocks of field macroblocks are where [`SuperBlock::field`]
+/// puts them.
+#[derive(Debug, Clone)]
+pub struct CoefficientPlane {
+    /// Position of the cropped picture in the coded one, in samples of this
+    /// plane. The table covers the whole coded picture.
+    pub crop: (u32, u32),
+    /// Row `y` of the coded picture is `row_starts[y]..row_starts[y + 1]` of
+    /// `columns` (ascending) and `values`.
+    pub row_starts: Vec<u32>,
+    pub columns: Vec<u16>,
+    pub values: Vec<i32>,
+}
+
+/// A non-zero coefficient; its position is in samples of its plane in the
+/// cropped picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Coefficient {
+    pub x: i32,
+    pub y: i32,
+    pub value: i32,
+}
+
+impl CoefficientPlane {
+    /// The coefficients in a part of the plane, row by row. Positions are in
+    /// the cropped picture; a transform block at its edge can start before 0
+    /// or end past the size of the picture.
+    pub fn in_rect(&self, x: Range<i32>, y: Range<i32>) -> impl Iterator<Item = Coefficient> + '_ {
+        let (crop_x, crop_y) = (self.crop.0 as i32, self.crop.1 as i32);
+        let rows = self.row_starts.len() as i32 - 1;
+        let (first, last) = (x.start + crop_x, x.end + crop_x);
+        ((y.start + crop_y).max(0)..(y.end + crop_y).min(rows)).flat_map(move |row| {
+            let start = self.row_starts[row as usize] as usize;
+            let columns = &self.columns[start..self.row_starts[row as usize + 1] as usize];
+            let from = columns.partition_point(|c| (*c as i32) < first);
+            let to = columns.partition_point(|c| (*c as i32) < last).max(from);
+            (from..to).map(move |i| Coefficient {
+                x: columns[i] as i32 - crop_x,
+                y: row - crop_y,
+                value: self.values[start + i],
+            })
+        })
+    }
 }
 
 /// Sample adaptive offset of one color component of a CTU (H.265 7.4.9.3).
@@ -293,6 +354,9 @@ pub struct FrameAnalysis {
     pub stages: StagePlanes,
     /// Present when captured ([`Capture::loop_filter`]).
     pub loop_filter: Option<LoopFilter>,
+    /// Y, Cb, Cr, or Y alone in a monochrome stream. Present when captured
+    /// ([`Capture::coefficients`]).
+    pub coefficients: Option<Vec<CoefficientPlane>>,
 }
 
 impl FrameAnalysis {
@@ -310,6 +374,19 @@ impl FrameAnalysis {
 
     pub fn tus_of(&self, cu: &CodingUnit) -> &[TransformUnit] {
         &self.tus[cu.tus.as_range()]
+    }
+
+    /// Columns and rows of the whole transform block in luma, for
+    /// [`CoefficientPlane::in_rect`]. They are relative to the cropped
+    /// picture, but include what is cropped off.
+    pub fn transform_block(&self, tu: &TransformUnit) -> (Range<i32>, Range<i32>) {
+        // Blocks are aligned to their size in the coded picture.
+        let span = |at: u16, crop: u32| {
+            let coded = at as u32 + crop;
+            let start = (coded - coded % tu.size as u32) as i32 - crop as i32;
+            start..start + tu.size as i32
+        };
+        (span(tu.rect.x, self.crop_x), span(tu.rect.y, self.crop_y))
     }
 
     /// Superblock containing the given luma pixel.
@@ -406,6 +483,7 @@ mod tests {
                 edge_strengths: vec![0x11, 0x12, 0, 0x21, 0, 0, 0, 0, 0x21],
                 sao: Vec::new(),
             }),
+            coefficients: None,
         };
         let at = |x, y| analysis.edge_strengths_at(x, y).map(|e| (e.left, e.top));
         assert_eq!(at(1, 0), Some((1, 1)));
@@ -427,5 +505,37 @@ mod tests {
                 (6, 5, 2, false, 2),
             ]
         );
+
+        // The 8x8 block at (8, 0) of the coded picture.
+        let tu = TransformUnit {
+            rect: Rect {
+                x: 2,
+                y: 0,
+                w: 6,
+                h: 5,
+            },
+            size: 8,
+            depth: 0,
+            cbf_luma: true,
+            cbf_cb: None,
+            cbf_cr: None,
+        };
+        assert_eq!(analysis.transform_block(&tu), (2..10, -3..5));
+    }
+
+    #[test]
+    fn coefficients_in_a_rect() {
+        // Of a coded picture with 3 rows, cropped by 2 columns and 1 row.
+        let plane = CoefficientPlane {
+            crop: (2, 1),
+            row_starts: vec![0, 3, 3, 5],
+            columns: vec![0, 3, 4, 1, 3],
+            values: vec![10, 11, 12, 13, 14],
+        };
+        let get = |x, y| -> Vec<_> { plane.in_rect(x, y).map(|c| (c.x, c.y, c.value)).collect() };
+        assert_eq!(get(-2..2, -1..1), [(-2, -1, 10), (1, -1, 11)]);
+        assert_eq!(get(0..9, 0..9), [(1, 1, 14)]);
+        assert_eq!(get(-9..9, -9..9).len(), 5);
+        assert_eq!(get(2..2, -1..0), []);
     }
 }

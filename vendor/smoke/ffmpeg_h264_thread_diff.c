@@ -10,6 +10,7 @@
  *   - AV_FRAME_DATA_SL_H264_ANALYSIS blob: byte-exact
  *   - AV_FRAME_DATA_SL_H264_STAGES blob: byte-exact
  *   - AV_FRAME_DATA_SL_H264_LOOP_FILTER blob: byte-exact, and present
+ *   - AV_FRAME_DATA_SL_H264_COEFFICIENTS blob: byte-exact, and present
  *
  * Also checks that the chroma stage planes are as high as the chroma planes.
  *
@@ -50,6 +51,8 @@ typedef struct {
     size_t   stages_size;
     uint8_t *loop_filter;
     size_t   loop_filter_size;
+    uint8_t *coefficients;
+    size_t   coefficients_size;
 } FrameCapture;
 
 static void free_frame_capture(FrameCapture *fc)
@@ -64,6 +67,8 @@ static void free_frame_capture(FrameCapture *fc)
     fc->stages = NULL;
     free(fc->loop_filter);
     fc->loop_filter = NULL;
+    free(fc->coefficients);
+    fc->coefficients = NULL;
 }
 
 static void copy_plane(uint8_t **dst, int *w_out, int *h_out,
@@ -129,6 +134,8 @@ static FrameCapture *decode_all(const char *path, int nthreads, int *nframes_out
     if (ret < 0) die("av_opt_set export_sl_stages", ret);
     ret = av_opt_set_int(dec, "export_sl_loop_filter", 1, AV_OPT_SEARCH_CHILDREN);
     if (ret < 0) die("av_opt_set export_sl_loop_filter", ret);
+    ret = av_opt_set_int(dec, "export_sl_coefficients", 1, AV_OPT_SEARCH_CHILDREN);
+    if (ret < 0) die("av_opt_set export_sl_coefficients", ret);
 
     ret = avcodec_open2(dec, codec, NULL);
     if (ret < 0) die("avcodec_open2", ret);
@@ -185,6 +192,8 @@ static FrameCapture *decode_all(const char *path, int nthreads, int *nframes_out
                            AV_FRAME_DATA_SL_H264_STAGES,   frm);
             copy_side_data(&fc->loop_filter, &fc->loop_filter_size,
                            AV_FRAME_DATA_SL_H264_LOOP_FILTER, frm);
+            copy_side_data(&fc->coefficients, &fc->coefficients_size,
+                           AV_FRAME_DATA_SL_H264_COEFFICIENTS, frm);
             const SLH264StagesHeader *hdr = (const SLH264StagesHeader *)fc->stages;
             if (hdr && hdr->chroma_height < (uint32_t)ch) {
                 fprintf(stderr, "frame %d: chroma stage planes have %u rows, the picture has %d\n",
@@ -283,6 +292,14 @@ int main(int argc, char **argv)
             fprintf(stderr, "frame %d loop filter: MISMATCH\n", f);
             mismatches++;
         }
+
+        /* Coefficients blob */
+        if (!a->coefficients || !b->coefficients ||
+            a->coefficients_size != b->coefficients_size ||
+            memcmp(a->coefficients, b->coefficients, a->coefficients_size) != 0) {
+            fprintf(stderr, "frame %d coefficients: MISMATCH\n", f);
+            mismatches++;
+        }
     }
 
     for (int f = 0; f < nf1; f++) free_frame_capture(&caps1[f]);
@@ -295,6 +312,6 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    printf("\nAll %d frames bit-exact: pixels + analysis + stages + loop filter. PASS\n", nf1);
+    printf("\nAll %d frames bit-exact: pixels + analysis + stages + loop filter + coefficients. PASS\n", nf1);
     return 0;
 }
