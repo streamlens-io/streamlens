@@ -312,14 +312,8 @@ impl App {
                 self.request_panel_data();
                 Task::none()
             }
-            Message::ToggleHeaderNode(path) => {
-                if !self.header_expanded.remove(&path) {
-                    self.header_expanded.insert(path);
-                }
-                Task::none()
-            }
-            Message::HeaderFilter(f) => {
-                self.header_filter = f;
+            Message::Headers(message) => {
+                self.headers.update(message);
                 Task::none()
             }
             Message::DismissError => {
@@ -556,7 +550,7 @@ impl App {
             }
             worker::Event::Headers(idx, h) => {
                 if idx == self.current {
-                    self.headers = Some((idx, h));
+                    self.headers.nals = Some((idx, h));
                 }
             }
             worker::Event::PlayEnded => {
@@ -614,9 +608,7 @@ impl App {
         self.hovered_bar = None;
         self.hovered_pixel = None;
         self.locked_pixel = None;
-        self.headers = None;
-        self.header_expanded.clear();
-        self.header_filter.clear();
+        self.headers.reset();
         self.memory = None;
         self.stage_image = None;
         self.segments = Arc::new(Vec::new());
@@ -637,7 +629,7 @@ impl App {
         };
         let clamped = decode_index.min(index.frames.len() as u32 - 1);
         self.current = clamped;
-        self.headers = None;
+        self.headers.nals = None;
         self.request_frame(clamped);
         self.request_panel_data();
         Task::none()
@@ -732,12 +724,7 @@ impl App {
             return;
         };
         match self.tab {
-            Tab::Headers
-                if self
-                    .headers
-                    .as_ref()
-                    .is_none_or(|(i, _)| *i != self.current) =>
-            {
+            Tab::Headers if !self.headers.is_loaded(self.current) => {
                 let _ = tx.send(Command::Headers(self.current));
             }
             _ => {}
@@ -774,7 +761,7 @@ mod tests {
         };
         let (mut app, rx) = app();
         app.tab = Tab::Headers;
-        app.headers = Some((0, Arc::new(Vec::new())));
+        app.headers.nals = Some((0, Arc::new(Vec::new())));
         app.playback = Playback::Playing;
         app.current = 5;
         app.pause();
