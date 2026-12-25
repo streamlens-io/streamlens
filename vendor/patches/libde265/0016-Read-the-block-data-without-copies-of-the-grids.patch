@@ -1,0 +1,263 @@
+From fcd69b056af079fc9dad1c255e9925002670c448 Mon Sep 17 00:00:00 2001
+From: Axel Tobieson <ax2070to-s@student.lu.se>
+Date: Fri, 25 Dec 2026 15:09:04 +0100
+Subject: [PATCH] Read the block data without copies of the grids
+
+The caller needs the motion and the intra direction of each PB once, so
+give them by position instead of for every 4x4 unit. Give the TU grid as
+a pointer. The motion says which lists are used, so that a negative POC
+does not look like an unused list.
+---
+ libde265/de265_internals.cc | 38 +++++---------------
+ libde265/de265_internals.h  | 57 +++++++++++-------------------
+ libde265/image.h            | 70 ++++++++-----------------------------
+ 3 files changed, 44 insertions(+), 121 deletions(-)
+
+diff --git a/libde265/de265_internals.cc b/libde265/de265_internals.cc
+index d6b7e16..b44fae1 100644
+--- a/libde265/de265_internals.cc
++++ b/libde265/de265_internals.cc
+@@ -125,38 +125,17 @@ LIBDE265_API void de265_internals_get_CB_QP(const struct de265_image* img,
+ }
+ 
+ 
+-LIBDE265_API void de265_internals_get_PB_Info_layout(const struct de265_image* img,
+-                                                     int* widthInUnits,
+-                                                     int* heightInUnits,
+-                                                     int* log2UnitSize)
+-{
+-  img->internals_get_PB_Info_layout(widthInUnits, heightInUnits, log2UnitSize);
+-}
+-
+-
+-LIBDE265_API void de265_internals_get_PB_info(const struct de265_image* img,
+-                                              int16_t* refPOC0, int16_t* refPOC1,
+-                                              int16_t* x0, int16_t* y0,
+-                                              int16_t* x1, int16_t* y1)
+-{
+-  img->internals_get_PB_info(refPOC0, refPOC1, x0, y0, x1, y1);
+-}
+-
+-
+-LIBDE265_API void de265_internals_get_IntraDir_Info_layout(const struct de265_image* img,
+-                                                           int* widthInUnits,
+-                                                           int* heightInUnits,
+-                                                           int* log2UnitSize)
++LIBDE265_API void de265_internals_get_PB_motion(const struct de265_image* img, int x, int y,
++                                                struct de265_internals_motion* out)
+ {
+-  img->internals_get_IntraDir_Info_Layer(widthInUnits, heightInUnits, log2UnitSize);
++  img->internals_get_PB_motion(x, y, out);
+ }
+ 
+ 
+-LIBDE265_API void de265_internals_get_intraDir_info(const struct de265_image* img,
+-                                                    uint8_t* intraDir,
+-                                                    uint8_t* intraDirChroma)
++LIBDE265_API void de265_internals_get_intra_direction(const struct de265_image* img, int x, int y,
++                                                      uint8_t* luma, uint8_t* chroma)
+ {
+-  img->internals_get_intraDir_info(intraDir, intraDirChroma);
++  img->internals_get_intra_direction(x, y, luma, chroma);
+ }
+ 
+ 
+@@ -169,10 +148,9 @@ LIBDE265_API void de265_internals_get_TUInfo_Info_layout(const struct de265_imag
+ }
+ 
+ 
+-LIBDE265_API void de265_internals_get_TUInfo_info(const struct de265_image* img,
+-                                                  uint8_t* tuInfo)
++LIBDE265_API const uint8_t* de265_internals_get_TUInfo(const struct de265_image* img)
+ {
+-  img->internals_get_TUInfo_info(tuInfo);
++  return img->internals_get_TUInfo();
+ }
+ 
+ 
+diff --git a/libde265/de265_internals.h b/libde265/de265_internals.h
+index c42c6e9..b055565 100644
+--- a/libde265/de265_internals.h
++++ b/libde265/de265_internals.h
+@@ -111,42 +111,29 @@ LIBDE265_API void de265_internals_get_CB_QP(const struct de265_image* img,
+                                             int8_t* qpArray);
+ 
+ /*
+- * PB grid layout.
+- * Grid unit = 1 min-PU (side = 1 << log2UnitSize, typically 4 pixels).
+- */
+-LIBDE265_API void de265_internals_get_PB_Info_layout(const struct de265_image* img,
+-                                                     int* widthInUnits,
+-                                                     int* heightInUnits,
+-                                                     int* log2UnitSize);
+-
+-/*
+- * Per min-PU motion info.
+- * refPOC0/1: reference POC for list 0 / list 1; -1 = list not used.
+- * x0/y0, x1/y1: motion vector for list 0 / list 1 (in 1/4-pel units).
+- * All arrays: widthInUnits * heightInUnits elements.
+- */
+-LIBDE265_API void de265_internals_get_PB_info(const struct de265_image* img,
+-                                              int16_t* refPOC0, int16_t* refPOC1,
+-                                              int16_t* x0, int16_t* y0,
+-                                              int16_t* x1, int16_t* y1);
++ * Motion of the PB at a luma position.
++ * predFlag: whether list 0 / list 1 is used; the rest is valid only then.
++ * refPOC: POC of the reference picture.
++ * mvx/mvy: motion vector (in 1/4-pel units).
++ */
++struct de265_internals_motion
++{
++  uint8_t predFlag[2];
++  int     refPOC[2];
++  int16_t mvx[2];
++  int16_t mvy[2];
++};
+ 
+-/*
+- * IntraDir grid layout (same grid as PB, log2UnitSize = Log2MinPUSize).
+- */
+-LIBDE265_API void de265_internals_get_IntraDir_Info_layout(const struct de265_image* img,
+-                                                           int* widthInUnits,
+-                                                           int* heightInUnits,
+-                                                           int* log2UnitSize);
++LIBDE265_API void de265_internals_get_PB_motion(const struct de265_image* img, int x, int y,
++                                                struct de265_internals_motion* out);
+ 
+ /*
+- * Per min-PU intra prediction direction.
+- * intraDir: luma direction [0,34].
+- * intraDirChroma: chroma direction (lower 6 bits) + mode4 flag (bit 7).
+- * Both arrays: widthInUnits * heightInUnits elements.
++ * Intra prediction direction at a luma position.
++ * luma: [0,34].
++ * chroma: direction (lower 6 bits) + mode4 flag (bit 7).
+  */
+-LIBDE265_API void de265_internals_get_intraDir_info(const struct de265_image* img,
+-                                                    uint8_t* intraDir,
+-                                                    uint8_t* intraDirChroma);
++LIBDE265_API void de265_internals_get_intra_direction(const struct de265_image* img, int x, int y,
++                                                      uint8_t* luma, uint8_t* chroma);
+ 
+ /*
+  * Per-CTB coded bit count: how far the CABAC decoder moved on, to the bit.
+@@ -187,13 +174,11 @@ LIBDE265_API void de265_internals_get_TUInfo_Info_layout(const struct de265_imag
+                                                          int* log2UnitSize);
+ 
+ /*
+- * Per min-TU info byte:
++ * One byte per min-TU, widthInUnits * heightInUnits elements; valid as long as the image.
+  *   bits 0:4  split_transform_flag depth mask (bit k = split at depth k)
+  *   bit  7    TU_FLAG_NONZERO_COEFF
+- * tuInfo: widthInUnits * heightInUnits elements.
+  */
+-LIBDE265_API void de265_internals_get_TUInfo_info(const struct de265_image* img,
+-                                                  uint8_t* tuInfo);
++LIBDE265_API const uint8_t* de265_internals_get_TUInfo(const struct de265_image* img);
+ 
+ /*
+  * Grid of the deblocking edges, in units of 4x4 luma samples.
+diff --git a/libde265/image.h b/libde265/image.h
+index 3a06d3a..b7ec10c 100644
+--- a/libde265/image.h
++++ b/libde265/image.h
+@@ -35,6 +35,7 @@
+ #include <atomic>
+ 
+ #include "libde265/de265.h"
++#include "libde265/de265_internals.h"
+ #include "libde265/sps.h"
+ #include "libde265/pps.h"
+ #include "libde265/motion.h"
+@@ -949,61 +950,25 @@ public:
+     }
+   }
+ 
+-  void internals_get_PB_Info_layout(int *widthInUnits, int *heightInUnits, int *log2UnitSize) const
++  void internals_get_PB_motion(int x, int y, de265_internals_motion* out) const
+   {
+-    *widthInUnits  = pb_info.width_in_units;
+-    *heightInUnits = pb_info.height_in_units;
+-    *log2UnitSize  = pb_info.log2unitSize;
+-  }
+-
+-  void internals_get_PB_info(int16_t *refPOC0, int16_t *refPOC1,
+-                              int16_t *x0, int16_t *y0,
+-                              int16_t *x1, int16_t *y1) const
+-  {
+-    for (int i = 0; i < pb_info.size(); i++) {
+-      const PBMotion& mv = pb_info[i];
+-      int pbSizePix = (1 << pb_info.log2unitSize);
+-      int iXPix = (i % pb_info.width_in_units) * pbSizePix;
+-      int iYPix = (i / pb_info.width_in_units) * pbSizePix;
++    const PBMotion& mv = pb_info.get(x, y);
++    const int shdr_idx = get_SliceHeaderIndex(x, y);
++    const slice_segment_header* shdr =
++      shdr_idx < (int)slices.size() ? slices[shdr_idx] : nullptr;
+ 
+-      int shdr_idx = get_SliceHeaderIndex(iXPix, iYPix);
+-      int rPOC[2] = {0, 0};
+-      if (shdr_idx < (int)slices.size()) {
+-        const slice_segment_header* shdr = slices[shdr_idx];
+-        if (mv.refIdx[0] < 16) rPOC[0] = shdr->RefPicList_POC[0][mv.refIdx[0]];
+-        if (mv.refIdx[1] < 16) rPOC[1] = shdr->RefPicList_POC[1][mv.refIdx[1]];
+-      }
+-
+-      if (mv.predFlag[0] != 1) {
+-        refPOC0[i] = -1; x0[i] = 0; y0[i] = 0;
+-      } else {
+-        refPOC0[i] = static_cast<int16_t>(rPOC[0]);
+-        x0[i] = mv.mv[0].x;
+-        y0[i] = mv.mv[0].y;
+-      }
+-      if (mv.predFlag[1] != 1) {
+-        refPOC1[i] = -1; x1[i] = 0; y1[i] = 0;
+-      } else {
+-        refPOC1[i] = static_cast<int16_t>(rPOC[1]);
+-        x1[i] = mv.mv[1].x;
+-        y1[i] = mv.mv[1].y;
+-      }
++    for (int l = 0; l < 2; l++) {
++      out->predFlag[l] = mv.predFlag[l];
++      out->refPOC[l]   = (shdr && mv.refIdx[l] < 16) ? shdr->RefPicList_POC[l][mv.refIdx[l]] : 0;
++      out->mvx[l]      = mv.mv[l].x;
++      out->mvy[l]      = mv.mv[l].y;
+     }
+   }
+ 
+-  void internals_get_IntraDir_Info_Layer(int *widthInUnits, int *heightInUnits, int *log2UnitSize) const
++  void internals_get_intra_direction(int x, int y, uint8_t* luma, uint8_t* chroma) const
+   {
+-    *widthInUnits  = intraPredMode.width_in_units;
+-    *heightInUnits = intraPredMode.height_in_units;
+-    *log2UnitSize  = intraPredMode.log2unitSize;
+-  }
+-
+-  void internals_get_intraDir_info(uint8_t *intraDir, uint8_t *intraDirChroma) const
+-  {
+-    for (int i = 0; i < intraPredMode.size(); i++) {
+-      intraDir[i]      = intraPredMode[i];
+-      intraDirChroma[i]= intraPredModeC[i];
+-    }
++    *luma   = intraPredMode.get(x, y);
++    *chroma = intraPredModeC.get(x, y);
+   }
+ 
+   void internals_get_TUInfo_Info_layout(int *widthInUnits, int *heightInUnits, int *log2UnitSize) const
+@@ -1013,12 +978,7 @@ public:
+     *log2UnitSize  = tu_info.log2unitSize;
+   }
+ 
+-  void internals_get_TUInfo_info(uint8_t *tuInfo) const
+-  {
+-    for (int i = 0; i < tu_info.size(); i++) {
+-      tuInfo[i] = tu_info[i];
+-    }
+-  }
++  const uint8_t* internals_get_TUInfo() const { return &tu_info[0]; }
+ };
+ 
+ 
+-- 
+2.39.5 (Apple Git-154)
+

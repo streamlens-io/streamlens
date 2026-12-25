@@ -93,6 +93,10 @@ $FF -i hevc_8bit.265 -frames:v 5 -c copy \
     -bsf:v hevc_metadata=crop_left=6:crop_right=10:crop_top=68:crop_bottom=4 \
     hevc_cropped_all_sides.265
 
+# A width that is no multiple of the CTU size
+$FF -f lavfi -i "$SRC,scale=336:240" -frames:v 2 -c:v libx265 -pix_fmt yuv420p \
+    hevc_partial_ctus.265
+
 # HEVC 10-bit MKV
 $FF -f lavfi -i "$SRC" -c:v libx265 -x265-params "bframes=2:keyint=25" \
     -pix_fmt yuv420p10le hevc_10bit.mkv

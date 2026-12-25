@@ -941,6 +941,45 @@ fn h265_stages_predicted_non_flat() {
 }
 
 #[test]
+fn h265_predicted_intra_blocks_follow_their_mode() {
+    let mut checked = [0; 2];
+    for picture in decode_all("hevc_partial_ctus.265", true) {
+        let analysis = &picture.analysis;
+        let width = analysis.width as usize;
+        let predicted = &analysis.stages.predicted.as_ref().unwrap().planes[0];
+        for (cu, pu) in analysis
+            .cus
+            .iter()
+            .flat_map(|cu| analysis.pus_of(cu).iter().map(move |pu| (cu, pu)))
+        {
+            // 10 is horizontal, 26 is vertical.
+            let Some(mode @ (10 | 26)) = pu.intra.map(|i| i.luma_mode) else {
+                continue;
+            };
+            for tu in analysis.tus_of(cu) {
+                let r = tu.rect;
+                if !pu.rect.contains(r.x, r.y) {
+                    continue;
+                }
+                let at =
+                    |x: u16, y: u16| predicted[(r.y + y) as usize * width + (r.x + x) as usize];
+                // The first row or column is smoothed (8.4.4.2.6).
+                for (a, b) in (1..r.w - 1).flat_map(|a| (1..r.w).map(move |b| (a, b))) {
+                    let (sample, next) = if mode == 10 {
+                        (at(a, b), at(a + 1, b))
+                    } else {
+                        (at(b, a), at(b, a + 1))
+                    };
+                    assert_eq!(sample, next, "picture {} {r:?} mode {mode}", picture.tag);
+                }
+                checked[(mode / 26) as usize] += 1;
+            }
+        }
+    }
+    assert!(checked.iter().all(|&n| n > 10), "{checked:?}");
+}
+
+#[test]
 fn h265_stages_residual_nonzero_and_small() {
     let pictures = decode_all("hevc_8bit.265", true);
     assert!(!pictures.is_empty());
