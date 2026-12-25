@@ -13,7 +13,7 @@ use streamlens_types::frame::Codec;
 
 use crate::coefficients::compress;
 use crate::crop::CropWindow;
-use crate::decode::{Decoder, Picture};
+use crate::decode::{Arenas, Decoder, Picture};
 use crate::ffi::ffmpeg::*;
 use crate::ffi::{av_error_string, AVERROR_EAGAIN, AVERROR_EOF};
 use crate::Error;
@@ -62,9 +62,7 @@ unsafe impl Send for AvState {}
 
 pub(crate) struct H264Decoder {
     av: AvState,
-    /// Previous frame's arena sizes (cus, pus, tus): pre-sizing avoids the
-    /// realloc-copy chains that dominated I-frame analysis cost.
-    arena_hint: (usize, usize, usize),
+    arenas: Arenas,
 }
 
 impl H264Decoder {
@@ -75,7 +73,7 @@ impl H264Decoder {
         })?;
         Ok(Self {
             av,
-            arena_hint: (0, 0, 0),
+            arenas: Arenas::default(),
         })
     }
 
@@ -95,7 +93,7 @@ impl H264Decoder {
                     }
                     _ => {}
                 }
-                let picture = extract_picture(self.av.frame, &mut self.arena_hint);
+                let picture = extract_picture(self.av.frame, &mut self.arenas);
                 av_frame_unref(self.av.frame);
                 out.push(picture?);
             }
@@ -141,10 +139,7 @@ impl Decoder for H264Decoder {
 
 /// Copies pixels and builds the analysis of a decoded AVFrame (call before
 /// av_frame_unref).
-unsafe fn extract_picture(
-    avframe: *const AVFrame,
-    arena_hint: &mut (usize, usize, usize),
-) -> Result<Picture, Error> {
+unsafe fn extract_picture(avframe: *const AVFrame, arenas: &mut Arenas) -> Result<Picture, Error> {
     let f = &*avframe;
     let (bit_depth, subsampling) = sample_format(f.format)?;
     let window = CropWindow {
@@ -181,9 +176,8 @@ unsafe fn extract_picture(
         window,
         (bit_depth, subsampling),
         tag as i32,
-        arena_hint,
+        arenas,
     );
-    *arena_hint = (analysis.cus.len(), analysis.pus.len(), analysis.tus.len());
     Ok(Picture {
         tag,
         image,
@@ -308,7 +302,7 @@ unsafe fn build_analysis_from_avframe(
     window: CropWindow,
     (bit_depth, subsampling): (u8, Subsampling),
     poc: i32,
-    arena_hint: &(usize, usize, usize),
+    arenas: &mut Arenas,
 ) -> FrameAnalysis {
     let (mb_cols, mb_rows) = window.grid(16);
     let mb_count = mb_cols.len() * mb_rows.len();
@@ -316,14 +310,7 @@ unsafe fn build_analysis_from_avframe(
     let sd = av_frame_get_side_data(avframe, AVFrameSideDataType_AV_FRAME_DATA_SL_H264_ANALYSIS);
 
     let mut superblocks: Vec<SuperBlock> = Vec::with_capacity(mb_count);
-    // Arena storage: one allocation per frame instead of per macroblock,
-    // pre-sized from the previous frame (with headroom) so I-frames don't
-    // pay for repeated realloc-copy growth.
-    let mut cus: Vec<CodingUnit> = Vec::with_capacity(mb_count.max(arena_hint.0 * 11 / 10));
-    let mut pus: Vec<PredictionUnit> =
-        Vec::with_capacity((mb_count * 2).max(arena_hint.1 * 11 / 10));
-    let mut tus: Vec<TransformUnit> =
-        Vec::with_capacity((mb_count * 4).max(arena_hint.2 * 11 / 10));
+    arenas.clear();
 
     if !sd.is_null() {
         let blob = (*sd).data;
@@ -351,9 +338,7 @@ unsafe fn build_analysis_from_avframe(
                             mb_rect(mb_col, mb_row),
                             window,
                             (bit_depth, subsampling),
-                            &mut cus,
-                            &mut pus,
-                            &mut tus,
+                            arenas,
                         ));
                     }
                 }
@@ -393,9 +378,9 @@ unsafe fn build_analysis_from_avframe(
         superblock_size: 16,
         poc,
         superblocks,
-        cus,
-        pus,
-        tus,
+        cus: arenas.cus.clone(),
+        pus: arenas.pus.clone(),
+        tus: arenas.tus.clone(),
         stages_supported,
         stages,
         loop_filter: read_loop_filter(avframe, window),
@@ -566,9 +551,7 @@ fn build_superblock(
     mb_rect: Rect,
     window: CropWindow,
     (bit_depth, subsampling): (u8, Subsampling),
-    cus: &mut Vec<CodingUnit>,
-    pus: &mut Vec<PredictionUnit>,
-    tus: &mut Vec<TransformUnit>,
+    Arenas { cus, pus, tus }: &mut Arenas,
 ) -> Option<SuperBlock> {
     let rect = window.clip(mb_rect)?;
     let mbt = rec.mb_type;

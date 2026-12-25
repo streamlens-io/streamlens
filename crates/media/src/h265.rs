@@ -13,7 +13,7 @@ use streamlens_types::frame::Codec;
 
 use crate::coefficients::compress;
 use crate::crop::CropWindow;
-use crate::decode::{Decoder, Picture};
+use crate::decode::{Arenas, Decoder, Picture};
 use crate::ffi::de265::*;
 use crate::Error;
 
@@ -23,6 +23,7 @@ const MAX_THREADS: usize = 8;
 pub(crate) struct H265Decoder {
     ctx: *mut de265_decoder_context,
     capture: Capture,
+    arenas: Arenas,
 }
 
 // The decoder context is owned exclusively by this value and libde265 is
@@ -41,7 +42,11 @@ impl H265Decoder {
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_THREADS));
         // SAFETY: `ctx` is valid and has not decoded anything yet.
         unsafe { de265_start_worker_threads(ctx, threads as i32) };
-        Ok(Self { ctx, capture })
+        Ok(Self {
+            ctx,
+            capture,
+            arenas: Arenas::default(),
+        })
     }
 
     /// Runs the decoder until it needs more input, collecting every picture
@@ -60,7 +65,7 @@ impl H265Decoder {
             if !img.is_null() {
                 // de265_get_next_picture already pops the picture; it must
                 // not be released with de265_release_next_picture.
-                out.push(unsafe { extract_picture(img, self.capture) }?);
+                out.push(unsafe { extract_picture(img, self.capture, &mut self.arenas) }?);
                 continue;
             }
             if err == de265_error_DE265_ERROR_WAITING_FOR_INPUT_DATA || more == 0 {
@@ -107,7 +112,11 @@ impl Decoder for H265Decoder {
 }
 
 /// Copies pixels and builds the analysis of a decoded picture.
-unsafe fn extract_picture(img: *const de265_image, capture: Capture) -> Result<Picture, Error> {
+unsafe fn extract_picture(
+    img: *const de265_image,
+    capture: Capture,
+    arenas: &mut Arenas,
+) -> Result<Picture, Error> {
     let width = de265_get_image_width(img, 0) as u32;
     let height = de265_get_image_height(img, 0) as u32;
     let bit_depth = de265_get_bits_per_pixel(img, 0);
@@ -158,7 +167,7 @@ unsafe fn extract_picture(img: *const de265_image, capture: Capture) -> Result<P
         width,
         height,
     };
-    let mut analysis = build_analysis(img, window, subsampling, poc);
+    let mut analysis = build_analysis(img, window, subsampling, poc, arenas);
     if capture.loop_filter {
         analysis.loop_filter = Some(read_loop_filter(img, window, analysis.superblock_size));
     }
@@ -334,6 +343,7 @@ fn build_analysis(
     window: CropWindow,
     subsampling: Subsampling,
     poc: i32,
+    arenas: &mut Arenas,
 ) -> FrameAnalysis {
     // --- CTB grid ---
     let (ctb_w, ctb_h, ctb_log2) = unsafe {
@@ -442,10 +452,7 @@ fn build_analysis(
 
     // --- Build SuperBlocks from CTB grid ---
     let mut superblocks: Vec<SuperBlock> = Vec::with_capacity(ctb_total);
-    // Arena storage: a handful of allocations per frame instead of per CU.
-    let mut cus_arena: Vec<CodingUnit> = Vec::with_capacity(ctb_total * 4);
-    let mut pus_arena: Vec<PredictionUnit> = Vec::with_capacity(ctb_total * 8);
-    let mut tus_arena: Vec<TransformUnit> = Vec::with_capacity(ctb_total * 8);
+    arenas.clear();
 
     let (ctb_cols, ctb_rows) = window.grid(ctb_size);
     for ctb_row in ctb_rows {
@@ -466,9 +473,7 @@ fn build_analysis(
 
             // Collect CUs within this CTB from the CB grid.
             let (cus, cu_bits) = build_cus_for_ctb(
-                &mut cus_arena,
-                &mut pus_arena,
-                &mut tus_arena,
+                arenas,
                 img,
                 ctb_x as i32,
                 ctb_y as i32,
@@ -505,9 +510,9 @@ fn build_analysis(
         superblock_size: ctb_size,
         poc,
         superblocks,
-        cus: cus_arena,
-        pus: pus_arena,
-        tus: tus_arena,
+        cus: arenas.cus.clone(),
+        pus: arenas.pus.clone(),
+        tus: arenas.tus.clone(),
         stages_supported: bit_depth <= 8,
         stages,
         loop_filter: None,
@@ -518,9 +523,7 @@ fn build_analysis(
 /// Returns the CUs that the window shows, and the bits of all CUs.
 #[allow(clippy::too_many_arguments)]
 fn build_cus_for_ctb(
-    cus_arena: &mut Vec<CodingUnit>,
-    pus_arena: &mut Vec<PredictionUnit>,
-    tus_arena: &mut Vec<TransformUnit>,
+    Arenas { cus, pus, tus }: &mut Arenas,
     img: *const de265_image,
     ctb_x: i32,
     ctb_y: i32,
@@ -537,7 +540,7 @@ fn build_cus_for_ctb(
     window: CropWindow,
 ) -> (ArenaRange, u32) {
     let mut all_bits = 0;
-    let cu_start = cus_arena.len() as u32;
+    let cu_start = cus.len() as u32;
     let min_cb_size = 1u32 << cb_log2;
     // Number of min-CB units that fit in one CTB dimension.
     let cbs_per_ctb_dim = (ctb_size / min_cb_size) as i32;
@@ -591,11 +594,11 @@ fn build_cus_for_ctb(
             };
 
             // --- Build PUs ---
-            let pu_start = pus_arena.len() as u32;
-            build_pus_into(pus_arena, img, cu_rect, window, part_mode, pred);
+            let pu_start = pus.len() as u32;
+            build_pus_into(pus, img, cu_rect, window, part_mode, pred);
 
             // --- Build TUs ---
-            let tu_start = tus_arena.len() as u32;
+            let tu_start = tus.len() as u32;
             collect_tus(
                 cu_rect.x as u32,
                 cu_rect.y as u32,
@@ -605,21 +608,21 @@ fn build_cus_for_ctb(
                 tu_w,
                 min_tu_size,
                 window,
-                tus_arena,
+                tus,
             );
 
-            cus_arena.push(CodingUnit {
+            cus.push(CodingUnit {
                 rect: visible,
                 depth,
                 qp,
                 pred,
                 pus: ArenaRange {
                     start: pu_start,
-                    len: pus_arena.len() as u32 - pu_start,
+                    len: pus.len() as u32 - pu_start,
                 },
                 tus: ArenaRange {
                     start: tu_start,
-                    len: tus_arena.len() as u32 - tu_start,
+                    len: tus.len() as u32 - tu_start,
                 },
                 bits: Some(BlockBits {
                     total: cb_bits[cb_idx],
@@ -630,7 +633,7 @@ fn build_cus_for_ctb(
 
     let cus = ArenaRange {
         start: cu_start,
-        len: cus_arena.len() as u32 - cu_start,
+        len: cus.len() as u32 - cu_start,
     };
     (cus, all_bits)
 }
