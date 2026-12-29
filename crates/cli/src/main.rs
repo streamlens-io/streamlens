@@ -14,6 +14,7 @@ mod stream;
 
 use std::process::ExitCode;
 
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use output::Failure;
@@ -73,6 +74,29 @@ fn run(cli: Cli) -> Result<ExitCode, Failure> {
     Ok(ExitCode::from(has_problems as u8))
 }
 
+/// Ends the program after wrong arguments. The names that an option takes are
+/// in the help, so the help follows when the value of an option is missing.
+fn explain(error: clap::Error, mut command: clap::Command) -> ! {
+    let is_missing = error.kind() == ErrorKind::InvalidValue
+        && matches!(error.get(ContextKind::InvalidValue), Some(ContextValue::String(v)) if v.is_empty());
+    if !is_missing {
+        error.exit();
+    }
+    let args: Vec<String> = std::env::args().collect();
+    let name = args.iter().find(|a| command.find_subcommand(a).is_some());
+    let ask = [Some(&args[0]), name].into_iter().flatten().cloned();
+    let help = command.try_get_matches_from_mut(ask.chain(["--help".into()]));
+    let help = help.expect_err("help is no match").to_string();
+    // As in `--nal --help`.
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print!("{help}");
+        std::process::exit(0);
+    }
+    let message = error.to_string();
+    eprint!("{}\n\n{help}", message.lines().next().unwrap_or_default());
+    std::process::exit(2);
+}
+
 fn main() -> ExitCode {
     let one = |help: &str| format!("{help}\n\n{}", select::ONE_HELP);
     let command = Cli::command().mut_subcommands(|c| match c.get_name() {
@@ -84,7 +108,9 @@ fn main() -> ExitCode {
         "image" => c.after_help(one(&image::help())),
         _ => c,
     });
-    let cli = Cli::from_arg_matches(&command.get_matches()).unwrap_or_else(|e| e.exit());
+    let matches = command.clone().try_get_matches();
+    let matches = matches.unwrap_or_else(|e| explain(e, command));
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
 
     let level = if cli.verbose { "info" } else { "off" };
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(level)).init();

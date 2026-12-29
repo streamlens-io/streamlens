@@ -14,10 +14,11 @@ pub struct HeadersArgs {
     /// Which frame. key:1 has the parameter sets
     #[arg(value_parser = parse_point)]
     frame: Point,
-    /// Only NAL units with this in their name, such as SPS
+    /// Only NAL units with this in their name, such as VPS, SPS, PPS, SEI,
+    /// IDR or slice. The list without --nal has the names of the frame
     #[arg(long, value_name = "NAME")]
     nal: Option<String>,
-    /// Only fields with this in their name, such as qp
+    /// Only fields with this in their name, such as qp or poc
     #[arg(long, value_name = "NAME")]
     field: Option<String>,
     /// Fields at most; 0 shows all

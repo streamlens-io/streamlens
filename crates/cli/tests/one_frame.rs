@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{column, fixture, json, text, Broken};
+use common::{column, fixture, json, run, text, Broken};
 use serde_json::{json, Value};
 
 #[test]
@@ -79,6 +79,14 @@ fn headers_give_the_values_of_the_syntax() {
 
     // Only a keyframe has parameter sets.
     assert_eq!(text(&["headers", &file, "30", "--nal", "SPS"]).0, 2);
+    // An option without its value explains itself.
+    let missing = run(&["headers", &file, "30", "--nal"]);
+    let stderr = String::from_utf8(missing.stderr).unwrap();
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(stderr.starts_with("error: a value is required for '--nal"));
+    assert!(stderr.contains("such as VPS, SPS"), "{stderr}");
+    let (code, help) = text(&["headers", &file, "30", "--nal", "--help"]);
+    assert_eq!((code, help), text(&["headers", "--help"]));
     // A list needs `frames`.
     assert_eq!(text(&["headers", &file, "1..3"]).0, 2);
 }
