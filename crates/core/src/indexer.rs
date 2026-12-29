@@ -135,8 +135,6 @@ pub(crate) fn start(
                 &mut publish,
             );
             if let Err(e) = result {
-                // Before the first snapshot the caller gets the error;
-                // after it, what was published stays usable.
                 log::error!("indexing {source}: {e}");
                 let _ = first_tx.send(Err(e));
             }
@@ -200,7 +198,18 @@ fn run_pass(
     // A seek can land before the keyframe (MPEG-TS seeks by timestamp
     // search); frames before it reference pictures that were never read.
     let mut to_keyframe = start_ns.is_some();
-    while let Some(au) = demuxer.read()? {
+    loop {
+        let au = match demuxer.read() {
+            Ok(Some(au)) => au,
+            Ok(None) => break,
+            Err(e) if analyzed > 0 => {
+                // What was read stays usable, like a file that is cut off.
+                let message = format!("the stream could not be read further: {e}");
+                builder.diags.push(analyzed - 1, Severity::Error, message);
+                break;
+            }
+            Err(e) => return Err(e.into()),
+        };
         if cancel.load(Ordering::Relaxed) {
             return Ok(());
         }

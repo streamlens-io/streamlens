@@ -2,7 +2,7 @@
 
 mod h264_writer;
 
-use streamlens_core::{HeldPicture, Indexer};
+use streamlens_core::{HeldPicture, Indexer, Session, Severity};
 use streamlens_types::{Codec, FrameType};
 
 fn fixture(name: &str) -> std::path::PathBuf {
@@ -423,6 +423,74 @@ fn indexes_the_frames_of_a_cut_off_mp4() {
     assert_eq!(index.frames.len(), 40);
     let last = index.diagnostics.last().expect("the damage is reported");
     assert_eq!(last.decode_index, 39, "the last frame there is");
+}
+
+/// Serves `data` over HTTP but closes each connection after `limit` bytes of
+/// it. Returns the URL.
+fn serve_with_lost_connection(data: Vec<u8>, limit: usize, name: &str) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/{name}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut start = 0;
+            for line in BufReader::new(&stream).lines().map_while(Result::ok) {
+                let line = line.to_lowercase();
+                if let Some(range) = line.strip_prefix("range: bytes=") {
+                    start = range.split('-').next().unwrap().parse().unwrap();
+                }
+                if line.is_empty() {
+                    break;
+                }
+            }
+            let (last, size, rest) = (data.len() - 1, data.len(), data.len() - start);
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{last}/{size}\r\n\
+                 Content-Length: {rest}\r\nConnection: close\r\n\r\n"
+            );
+            let body = &data[start.min(limit)..limit];
+            // The client closes the connection when it seeks.
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body);
+        }
+    });
+    url
+}
+
+#[test]
+fn a_read_error_keeps_the_frames_before_it() {
+    let data = std::fs::read(fixture("h264.ts")).unwrap();
+    let limit = data.len() * 6 / 10;
+    let url = serve_with_lost_connection(data, limit, "a.ts");
+    let source = streamlens_core::Source::parse(&url);
+
+    let (blocking, _) = Indexer.index(source.clone(), |_| {}).unwrap();
+    let mut session = Session::open_progressive(&source, None, |_| {}, |_| {}).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !session.index().complete {
+        assert!(std::time::Instant::now() < deadline, "never complete");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    for index in [&blocking, &*session.index()] {
+        let n = index.frames.len() as u32;
+        assert!((40..50).contains(&n), "{n} frames");
+        let error = index
+            .diagnostics
+            .iter()
+            .find(|d| d.message.contains("could not be read further"))
+            .expect("the error is reported");
+        assert_eq!(
+            (error.severity, error.decode_index),
+            (Severity::Error, n - 1)
+        );
+    }
+    // The frames before the error have a picture.
+    let n = session.index().frames.len() as u32;
+    for i in 0..n - 1 {
+        session
+            .frame(i)
+            .unwrap_or_else(|e| panic!("frame {i}: {e}"));
+    }
 }
 
 #[test]
