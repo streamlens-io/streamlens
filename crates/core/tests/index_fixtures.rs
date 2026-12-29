@@ -584,3 +584,20 @@ fn h264_frames_have_the_poc_of_their_first_field() {
         );
     }
 }
+
+/// Without its second keyframe the POC falls, and nothing says why.
+#[test]
+fn a_lost_keyframe_does_not_mix_the_frames_around_it() {
+    const PACKET: usize = 188;
+    let mut data = std::fs::read(fixture("h264.ts")).unwrap();
+    data.drain(200 * PACKET..260 * PACKET);
+    let path = std::env::temp_dir().join(format!("streamlens-lost-{}.ts", std::process::id()));
+    std::fs::write(&path, data).unwrap();
+    let (cut, _) = Indexer.index(&path, |_| {}).unwrap();
+    std::fs::remove_file(&path).ok();
+
+    let keyframes = cut.frames.iter().filter(|f| f.is_keyframe).count();
+    assert_eq!((cut.frames.len(), keyframes), (70, 2));
+    let times: Vec<_> = cut.shown().map(|f| f.pts.unwrap()).collect();
+    assert!(times.is_sorted(), "{times:?}");
+}

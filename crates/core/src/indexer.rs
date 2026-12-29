@@ -334,10 +334,17 @@ struct Builder {
     pending: Vec<Pending>,
     read: ReadBytes,
     period: u32,
+    /// The highest POCs of the period, ascending; see [`Builder::lost_restart`].
+    highest: Vec<i32>,
     /// Insertions repeat the same parameter sets; share the bytes.
     last_block: Option<Arc<[u8]>>,
     stats: StatsAcc,
 }
+
+/// Pictures that can come before a picture in decoding order and after it in
+/// display order: max_num_reorder_frames (H.264, E.2.1) and
+/// sps_max_num_reorder_pics (H.265, 7.4.3.2.1) are not larger.
+const MAX_REORDER: usize = 16;
 
 /// Display order: by POC period, then POC, decode order breaking ties.
 fn display_key(p: &Pending) -> (u32, i32, u32) {
@@ -361,6 +368,7 @@ impl Builder {
             pending: Vec::new(),
             read: ReadBytes::default(),
             period: 0,
+            highest: Vec::with_capacity(MAX_REORDER + 2),
             last_block: None,
             stats: StatsAcc::default(),
         }
@@ -372,8 +380,14 @@ impl Builder {
         summary: AuSummary,
         insertion: Option<(usize, Vec<u8>)>,
     ) {
-        if summary.restarts_poc && frame.decode_index != 0 {
+        if summary.restarts_poc && frame.decode_index != 0 || self.lost_restart(frame.poc) {
             self.period += 1;
+            self.highest.clear();
+        }
+        let at = self.highest.partition_point(|&poc| poc <= frame.poc);
+        self.highest.insert(at, frame.poc);
+        if self.highest.len() > MAX_REORDER + 1 {
+            self.highest.remove(0);
         }
         if let Some((at, bytes)) = insertion {
             let bytes = match &self.last_block {
@@ -390,6 +404,12 @@ impl Builder {
             );
         }
         self.pending.push((frame, summary, self.period));
+    }
+
+    /// More pictures come before this one, and are shown after it, than a
+    /// stream may have: the keyframe that restarted the POC is missing.
+    fn lost_restart(&self, poc: i32) -> bool {
+        self.highest.len() > MAX_REORDER && self.highest[0] > poc
     }
 
     /// Adds an access unit to the last frame, which is still pending (see
