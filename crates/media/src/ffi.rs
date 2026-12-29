@@ -31,6 +31,8 @@ pub mod ffmpeg {
 pub const AVERROR_EAGAIN: i32 = -libc::EAGAIN;
 /// AVERROR_EOF = FFERRTAG('E','O','F',' ') = -MKTAG('E','O','F',' ').
 pub const AVERROR_EOF: i32 = -0x2046_4F45;
+/// AVERROR_INVALIDDATA = FFERRTAG('I','N','D','A').
+pub const AVERROR_INVALIDDATA: i32 = -0x4144_4E49;
 /// AV_NOPTS_VALUE (libavutil/avutil.h): INT64_MIN.
 pub const AV_NOPTS_VALUE: i64 = i64::MIN;
 

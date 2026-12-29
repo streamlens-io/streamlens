@@ -7,7 +7,7 @@ use streamlens_types::Codec;
 
 use crate::annexb::{self, LengthPrefixed};
 use crate::ffi::ffmpeg::*;
-use crate::ffi::{av_error_string, AVERROR_EOF, AV_NOPTS_VALUE};
+use crate::ffi::{av_error_string, AVERROR_EOF, AVERROR_INVALIDDATA, AV_NOPTS_VALUE};
 use crate::input::{self, Source};
 use crate::Error;
 
@@ -105,6 +105,9 @@ impl Demuxer {
             let ret =
                 avformat_open_input(&mut d.fmt, cpath.as_ptr(), std::ptr::null(), &mut options);
             av_dict_free(&mut options);
+            if ret == AVERROR_INVALIDDATA {
+                return Err(Error::NotAVideo);
+            }
             check("avformat_open_input", ret)?;
             d.format_name = std::ffi::CStr::from_ptr((*(*d.fmt).iformat).name)
                 .to_string_lossy()

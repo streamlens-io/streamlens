@@ -18,7 +18,9 @@ pub use input::Source;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("{call} failed: {msg}")]
+    #[error("not a video file, or its header is missing (a recording that was cut off?)")]
+    NotAVideo,
+    #[error("{msg} ({call})")]
     Ffmpeg { call: &'static str, msg: String },
     #[error("decoder: {0}")]
     Decoder(String),

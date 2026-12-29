@@ -108,8 +108,11 @@ pub fn frame_at(index: &StreamIndex, at: i64) -> u32 {
     frame.map_or(0, |f| f.decode_index)
 }
 
-fn shown_pts<'a>(mut frames: impl Iterator<Item = &'a FrameRecord>) -> Option<i64> {
-    frames.next()?.pts
+/// When the last picture ends, in ns from the [`origin`]. A picture without a
+/// duration still has a moment.
+pub fn end(index: &StreamIndex) -> Option<i64> {
+    let end = |f: &FrameRecord| Some(f.pts? + f.duration.unwrap_or(0).max(1));
+    Some(index.shown().filter_map(end).max()? - origin(index)?)
 }
 
 pub fn resolve(index: &StreamIndex, target: Target) -> Result<Resolved, String> {
@@ -122,32 +125,28 @@ pub fn resolve(index: &StreamIndex, target: Target) -> Result<Resolved, String> 
         Target::Frame(_) if index.complete => Err(format!("The indexed stream has {n} frames.")),
         Target::Frame(_) => Err(format!("Not indexed yet: {n} frames so far.")),
         Target::Time(t) => {
-            let (Some(origin), Some(first), Some(last)) = (
-                origin(index),
-                shown_pts(index.shown()),
-                shown_pts(index.shown().rev()),
-            ) else {
+            let first = index.shown().next().and_then(|f| f.pts);
+            let (Some(origin), Some(first), Some(last)) = (origin(index), first, end(index)) else {
                 return Err("The stream has no timestamps. Use a frame number.".into());
             };
             let at = origin + t;
-            let end = index.span_ns.map(|(start, len)| start + len);
+            let span_end = index.span_ns.map(|(start, len)| start + len);
             if at < first {
                 // Before the first frame: indexing started mid-stream, the
                 // container starts a little earlier, or the start's seek
                 // landed on the next keyframe (MPEG-TS).
-                return Ok(match (index.start_ns, end) {
+                return Ok(match (index.start_ns, span_end) {
                     (Some(start), Some(_)) if at < start => Resolved::Outside(at),
                     _ => Resolved::Frame(frame_at(index, first)),
                 });
             }
-            if at <= last {
+            if t < last {
                 return Ok(Resolved::Frame(frame_at(index, at)));
             }
-            match end {
-                _ if index.complete => Err(format!(
-                    "The stream ends at {}.",
-                    format_duration(last - origin)
-                )),
+            match span_end {
+                _ if index.complete => {
+                    Err(format!("The stream ends at {}.", format_duration(last)))
+                }
                 Some(end) if at >= end => Err(format!(
                     "The stream ends at {}.",
                     format_duration(end - origin)
@@ -155,7 +154,7 @@ pub fn resolve(index: &StreamIndex, target: Target) -> Result<Resolved, String> 
                 Some(_) => Ok(Resolved::Outside(at)),
                 None => Err(format!(
                     "Not indexed yet: the index reaches {}.",
-                    format_duration(last - origin)
+                    format_duration(last)
                 )),
             }
         }
@@ -199,9 +198,11 @@ mod tests {
         assert_eq!(display(Target::Time(S)), Ok(25));
         assert_eq!(display(Target::Time(S + S / 50)), Ok(25));
         assert_eq!(display(Target::Frame(74)), Ok(74));
+        // The last picture is on the screen for 40 ms.
+        assert_eq!(display(Target::Time(3 * S - 1)), Ok(74));
         assert_eq!(
             display(Target::Time(3 * S)),
-            Err("The stream ends at 0:00:02.".into())
+            Err("The stream ends at 0:00:03.".into())
         );
         assert_eq!(
             display(Target::Frame(75)),
@@ -225,7 +226,7 @@ mod tests {
         assert_eq!(goto_display(&index, Target::Time(2 * S)), Ok(25));
         assert_eq!(
             goto_display(&index, Target::Time(3 * S)),
-            Err("The stream ends at 0:00:02.".into())
+            Err("The stream ends at 0:00:03.".into())
         );
 
         // MPEG-TS starts at the keyframe after the target (3.48 s for

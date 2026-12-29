@@ -41,13 +41,13 @@ pub use sweep::{Sweep, SweepBatch, SweepFrame};
 /// Errors surfaced to the UI.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("media: {0}")]
+    #[error("{0}")]
     Media(#[from] streamlens_media::Error),
-    #[error("io: {0}")]
+    #[error("{0}")]
     Io(#[from] std::io::Error),
     #[error("no H.264/H.265 video stream found in {0}")]
     NoVideoStream(String),
-    #[error("pipeline error: {0}")]
+    #[error("{0}")]
     Pipeline(String),
     #[error("the decoder produced no picture for frame {0}")]
     NoPicture(u32),

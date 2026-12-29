@@ -74,6 +74,10 @@ pub(crate) fn timestamps(
             let ms = gap as f64 / 1e6;
             let message = format!("gap of {ms:.1} ms in the timestamps: room for {lost} more");
             diags.push(d, Severity::Warning, message);
+        } else if run.iter().all(|s| s.1 > 0 && !is_regular(s.1)) {
+            let (ms, usual) = (run[0].1 as f64 / 1e6, step / 1e6);
+            let message = format!("uneven timestamps: a step of {ms:.1} ms, not {usual:.1} ms");
+            diags.push(d, Severity::Info, message);
         }
     }
 }
@@ -174,6 +178,14 @@ mod tests {
         let frames: Vec<u32> = found.iter().map(|(d, _)| *d).collect();
         assert_eq!(frames, [40, 20]);
         assert!(found[1].1.ends_with(": room for 2 more"), "{found:?}");
+    }
+
+    #[test]
+    fn a_late_picture_is_uneven() {
+        let mut pts: Vec<f64> = (0..60).map(|i| i as f64 * 40.0).collect();
+        pts[30] += 20.0;
+        let uneven = "uneven timestamps: a step of 60.0 ms, not 40.0 ms";
+        assert_eq!(problems(&pts, None), [(30, uneven.to_string())]);
     }
 
     #[test]
