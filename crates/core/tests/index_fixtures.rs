@@ -2,7 +2,7 @@
 
 mod h264_writer;
 
-use streamlens_core::{HeldPicture, Indexer, Session, Severity};
+use streamlens_core::{goto, HeldPicture, Indexer, Session, Severity};
 use streamlens_types::{Codec, FrameType};
 
 fn fixture(name: &str) -> std::path::PathBuf {
@@ -423,6 +423,33 @@ fn indexes_the_frames_of_a_cut_off_mp4() {
     assert_eq!(index.frames.len(), 40);
     let last = index.diagnostics.last().expect("the damage is reported");
     assert_eq!(last.decode_index, 39, "the last frame there is");
+}
+
+/// A cut without a new encode keeps the frames from the keyframe on and
+/// trims them with an edit list.
+#[test]
+fn a_time_does_not_find_a_trimmed_frame() {
+    let path = std::env::temp_dir().join(format!("streamlens-trim-{}.mp4", std::process::id()));
+    let status = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-ss", "1.5", "-i"])
+        .arg(fixture("h264_prog.mp4"))
+        .args(["-c", "copy"])
+        .arg(&path)
+        .status()
+        .expect("ffmpeg available");
+    assert!(status.success());
+    let index = Indexer.index(&*path, |_| {});
+    std::fs::remove_file(&path).unwrap();
+
+    let index = index.expect("index").0;
+    assert_eq!(index.frames.len(), 50, "from the keyframe at 1 s");
+    let trimmed = index.frames.iter().filter(|f| f.is_trimmed).count();
+    assert!((12..=13).contains(&trimmed), "{trimmed}");
+    assert_eq!(index.shown().count(), 50 - trimmed);
+    let first = index.shown().next().unwrap().decode_index;
+    let start = goto::resolve(&index, goto::Target::Time(0));
+    assert_eq!(start, Ok(goto::Resolved::Frame(first)));
+    assert_eq!(index.diagnostics.len(), 0);
 }
 
 /// Matroska reads a cut-off file like a short one.

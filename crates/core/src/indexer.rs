@@ -257,6 +257,7 @@ fn run_pass(
             is_keyframe: summary.is_keyframe,
             is_idr: summary.is_idr,
             is_rasl: summary.is_rasl,
+            is_trimmed: au.trimmed,
             pts: au.pts_ns,
             dts: au.dts_ns,
             duration: au.duration_ns,
@@ -577,7 +578,7 @@ impl StatsAcc {
             }
             self.prev_keyframe = Some(f.decode_index);
         }
-        if let Some(pts) = f.pts {
+        if let Some(pts) = f.pts.filter(|_| !f.is_trimmed) {
             self.pts_start = Some(self.pts_start.map_or(pts, |s| s.min(pts)));
             let end = pts + f.duration.unwrap_or(0);
             self.pts_end = Some(self.pts_end.map_or(end, |e| e.max(end)));

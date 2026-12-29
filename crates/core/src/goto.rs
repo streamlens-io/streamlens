@@ -1,6 +1,8 @@
 //! "Go to" targets: a time from the start of the stream or a frame number,
 //! resolved to a decode index against the (possibly still growing) index.
 
+use streamlens_types::FrameRecord;
+
 use crate::StreamIndex;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -79,7 +81,11 @@ pub enum Resolved {
 pub fn origin(index: &StreamIndex) -> Option<i64> {
     match index.span_ns {
         Some((start, _)) => Some(start),
-        None => pts_at(index, 0).filter(|_| index.start_ns.is_none()),
+        None => index
+            .shown()
+            .next()?
+            .pts
+            .filter(|_| index.start_ns.is_none()),
     }
 }
 
@@ -87,31 +93,23 @@ pub fn origin(index: &StreamIndex) -> Option<i64> {
 /// container reports a duration and the frames have timestamps.
 pub fn timeline(index: &StreamIndex) -> Option<(i64, i64)> {
     let (_, len) = index.span_ns.filter(|&(_, len)| len > 0)?;
-    pts_at(index, 0)?;
+    index.shown().next()?.pts?;
     Some((origin(index)?, len))
-}
-
-fn pts_at(index: &StreamIndex, display: u32) -> Option<i64> {
-    index
-        .decode_for_display(display)
-        .and_then(|d| index.frames[d as usize].pts)
 }
 
 /// Decode index of the last frame shown at or before timestamp `at`, the
 /// first frame when `at` precedes it.
 pub fn frame_at(index: &StreamIndex, at: i64) -> u32 {
-    // Timestamps rise in display order: the first frame after `at`, minus
-    // one.
-    let (mut lo, mut hi) = (0, index.frames.len() as u32);
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        if pts_at(index, mid).is_some_and(|p| p <= at) {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
-    }
-    index.decode_for_display(lo.saturating_sub(1)).unwrap_or(0)
+    let mut before = index
+        .shown()
+        .rev()
+        .skip_while(|f| f.pts.is_none_or(|p| p > at));
+    let frame = before.next().or_else(|| index.shown().next());
+    frame.map_or(0, |f| f.decode_index)
+}
+
+fn shown_pts<'a>(mut frames: impl Iterator<Item = &'a FrameRecord>) -> Option<i64> {
+    frames.next()?.pts
 }
 
 pub fn resolve(index: &StreamIndex, target: Target) -> Result<Resolved, String> {
@@ -124,9 +122,11 @@ pub fn resolve(index: &StreamIndex, target: Target) -> Result<Resolved, String> 
         Target::Frame(_) if index.complete => Err(format!("The indexed stream has {n} frames.")),
         Target::Frame(_) => Err(format!("Not indexed yet: {n} frames so far.")),
         Target::Time(t) => {
-            let (Some(origin), Some(first), Some(last)) =
-                (origin(index), pts_at(index, 0), pts_at(index, n - 1))
-            else {
+            let (Some(origin), Some(first), Some(last)) = (
+                origin(index),
+                shown_pts(index.shown()),
+                shown_pts(index.shown().rev()),
+            ) else {
                 return Err("The stream has no timestamps. Use a frame number.".into());
             };
             let at = origin + t;

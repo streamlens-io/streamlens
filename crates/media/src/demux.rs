@@ -23,6 +23,9 @@ pub struct AccessUnit<'a> {
     pub duration_ns: Option<i64>,
     /// The container marks this packet as a random access point.
     pub keyframe: bool,
+    /// The container says to decode the packet but not to show the picture
+    /// (outside of the edit list).
+    pub trimmed: bool,
     /// Why the packet is not complete (the file is cut off or damaged); `data`
     /// has only the NALs before the damage.
     pub damage: Option<Error>,
@@ -273,6 +276,7 @@ impl Demuxer {
             dts_ns: ns(p.dts),
             duration_ns: (p.duration > 0).then(|| to_ns(p.duration, self.time_base)),
             keyframe: p.flags & AV_PKT_FLAG_KEY as i32 != 0,
+            trimmed: p.flags & AV_PKT_FLAG_DISCARD as i32 != 0,
             damage,
             new_config_nals: new_config.then(|| self.config_nals()),
             progress: if self.file_size > 0 && p.pos >= 0 {

@@ -13,8 +13,8 @@ use crate::Error;
 /// Rounding of the timestamps in the container (MKV: 1 ms).
 const ROUNDING_NS: i64 = 1_100_000;
 
-/// Compares the timestamps, in display order, with each other and with the
-/// frame rate in the parameter sets.
+/// Compares the timestamps of the shown frames, in display order, with each
+/// other and with the frame rate in the parameter sets.
 pub(crate) fn timestamps(
     frames: &Chunked<FrameRecord>,
     display_to_decode: &Chunked<u32>,
@@ -25,6 +25,9 @@ pub(crate) fn timestamps(
     let mut steps: Vec<(u32, i64)> = Vec::with_capacity(frames.len());
     let mut previous = None;
     for &d in display_to_decode.iter() {
+        if frames[d as usize].is_trimmed {
+            continue;
+        }
         let pts = frames[d as usize].pts;
         if let Some((pts, previous)) = pts.zip(previous) {
             steps.push((d, pts - previous));
@@ -171,6 +174,28 @@ mod tests {
         let frames: Vec<u32> = found.iter().map(|(d, _)| *d).collect();
         assert_eq!(frames, [40, 20]);
         assert!(found[1].1.ends_with(": room for 2 more"), "{found:?}");
+    }
+
+    #[test]
+    fn trimmed_frames_have_other_timestamps() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/h264_prog.mp4");
+        let (index, _) = crate::Indexer
+            .index(std::path::Path::new(path), |_| {})
+            .unwrap();
+        // The recording was 20 frames longer at its start.
+        let frames = |is_marked| {
+            (0..60).map(move |i| FrameRecord {
+                pts: Some(if i < 20 { i } else { i - 20 } * 40_000_000),
+                is_trimmed: is_marked && i < 20,
+                ..index.frames[0].clone()
+            })
+        };
+        for (is_marked, count) in [(true, 0), (false, 1)] {
+            let frames = frames.clone()(is_marked).collect();
+            let mut diags = Diagnostics::default();
+            timestamps(&frames, &(0..60).collect(), None, &mut diags);
+            assert_eq!(diags.items.len(), count, "{:?}", diags.items);
+        }
     }
 
     #[test]
