@@ -6,8 +6,8 @@ use clap::{Args, ValueEnum};
 use streamlens_core::{BlockStats, Severity};
 use streamlens_types::{FrameRecord, FrameType};
 
-use crate::columns::{block_columns, choose, find, help, Column, HasStats};
-use crate::output::{usage, Cell, Failure, Order, Report, Table};
+use crate::columns::{block_columns, choose, find, help, table, Column, HasStats};
+use crate::output::{usage, Cell, Failure, Report};
 use crate::select::{parse_selection, Selection};
 use crate::stream::Stream;
 
@@ -435,8 +435,7 @@ impl<'a, R> List<'a, R> {
             decode(stream, rows.iter_mut().flat_map(frames).collect());
         }
         if let Some(column) = self.sort {
-            // Unknown values are last in both directions.
-            rows.sort_by_cached_key(|row| Order::of(&(column.value)(row), self.is_reversed));
+            column.sort(&mut rows, self.is_reversed);
         }
         if self.limit > 0 {
             rows.truncate(self.limit);
@@ -446,13 +445,7 @@ impl<'a, R> List<'a, R> {
         }
 
         let mut report = Report::new("frames");
-        let cells = |row: &R| self.columns.iter().map(|c| (c.value)(row)).collect();
-        report.tables = vec![Table {
-            name: "rows",
-            columns: self.columns.iter().map(|c| (c.name, c.unit)).collect(),
-            rows: rows.iter().map(cells).collect(),
-            remaining: total - rows.len(),
-        }];
+        report.tables = vec![table(&self.columns, &rows, total)];
         report
     }
 }

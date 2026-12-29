@@ -4,7 +4,7 @@
 use streamlens_core::BlockStats;
 use streamlens_types::PredMode;
 
-use crate::output::{usage, Cell, Failure};
+use crate::output::{usage, Cell, Failure, Order, Table};
 
 pub struct Column<R> {
     pub name: &'static str,
@@ -14,6 +14,24 @@ pub struct Column<R> {
     /// The value needs the decoder, which is slow.
     pub decodes: bool,
     pub value: fn(&R) -> Cell,
+}
+
+impl<R> Column<R> {
+    /// Unknown values are last in both directions.
+    pub fn sort(&self, rows: &mut [R], is_reversed: bool) {
+        rows.sort_by_cached_key(|row| Order::of(&(self.value)(row), is_reversed));
+    }
+}
+
+/// The main table of a command: `rows` are the first ones of `total`.
+pub fn table<R>(columns: &[&Column<R>], rows: &[R], total: usize) -> Table {
+    let cells = |row: &R| columns.iter().map(|c| (c.value)(row)).collect();
+    Table {
+        name: "rows",
+        columns: columns.iter().map(|c| (c.name, c.unit)).collect(),
+        rows: rows.iter().map(cells).collect(),
+        remaining: total - rows.len(),
+    }
 }
 
 /// A row that has block statistics when its frames were decoded.

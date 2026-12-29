@@ -4,8 +4,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use streamlens_core::{
-    goto, picture_problem, BlockStats, Error, RecordedAu, Session, Severity, Source, StreamIndex,
+    goto, picture_problem, BlockStats, DecodedFrame, Error, RecordedAu, Session, Severity, Source,
+    StreamIndex,
 };
+use streamlens_types::Capture;
 
 use crate::output::{Failure, Progress};
 
@@ -106,6 +108,14 @@ impl Stream {
     /// The syntax of the headers of a frame.
     pub fn headers(&mut self, frame: u32) -> Result<RecordedAu, Failure> {
         Ok(self.session.headers(frame)?)
+    }
+
+    /// The picture of a frame and its blocks.
+    pub fn picture(&self, frame: u32, capture: Capture) -> Result<Arc<DecodedFrame>, Failure> {
+        let mut session = self.session.share();
+        session.set_capture(capture);
+        let picture = session.frame(frame);
+        picture.map_err(|e| Failure::Read(format!("frame {frame} has no picture: {e}")))
     }
 
     /// Decodes `frames` (ascending) and calls `each` for every one of them.

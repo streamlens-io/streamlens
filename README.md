@@ -36,6 +36,8 @@ streamlens-cli frames video.mp4 1:20..1:25 --show size,slice_qp,qp_mean,skip
 streamlens-cli frames video.mp4 --by gop          # bitrate and more per GOP
 streamlens-cli frame video.mp4 132                # everything about frame 132
 streamlens-cli headers video.mp4 key:1 --nal SPS  # the SPS, field by field
+streamlens-cli blocks video.mp4 132 --map qp      # the QP of each part of the picture
+streamlens-cli blocks video.mp4 132 --at 640,360  # everything about one block
 ```
 
 `--help` of a command lists its columns and the ways to select frames.

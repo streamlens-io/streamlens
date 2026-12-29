@@ -25,6 +25,8 @@ pub enum Cell {
     Names(Vec<String>),
     /// Hexadecimal; the text has only the first ones.
     Bytes(Vec<u8>),
+    /// Values side by side, each one as wide as the number says.
+    Line(Vec<Cell>, usize),
 }
 
 impl Cell {
@@ -50,7 +52,7 @@ impl Cell {
         }
     }
 
-    fn to_text(&self) -> String {
+    pub fn to_text(&self) -> String {
         let join = |list: &[i64], by| {
             let list: Vec<_> = list.iter().map(i64::to_string).collect();
             list.join(by)
@@ -69,6 +71,10 @@ impl Cell {
             Cell::Names(v) => v.join(", "),
             Cell::Bytes(v) if v.len() > 16 => format!("{}…", hex(&v[..16])),
             Cell::Bytes(v) => hex(v),
+            Cell::Line(v, width) => {
+                let cells = v.iter().map(|c| format!("{:>width$}", c.to_text()));
+                cells.collect::<Vec<_>>().join(" ")
+            }
         }
     }
 
@@ -83,6 +89,7 @@ impl Cell {
             Cell::List(v) => json!(v),
             Cell::Names(v) => json!(v),
             Cell::Bytes(v) => json!(hex(v)),
+            Cell::Line(v, _) => v.iter().map(Cell::to_json).collect(),
         }
     }
 
@@ -110,7 +117,8 @@ impl Order {
     /// A range counts by its highest value, a list by its length.
     pub fn of(cell: &Cell, is_reversed: bool) -> Self {
         let number = match cell {
-            Cell::Unknown | Cell::Text(_) | Cell::Names(_) | Cell::Bytes(_) => None,
+            Cell::Unknown | Cell::Text(_) | Cell::Names(_) => None,
+            Cell::Bytes(_) | Cell::Line(..) => None,
             Cell::Int(v) | Cell::Range(_, v) => Some(*v as f64),
             Cell::Number(v, _) => Some(*v),
             Cell::Flag(v) => Some(*v as u8 as f64),

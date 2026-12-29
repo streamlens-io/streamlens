@@ -1,5 +1,6 @@
 //! `streamlens-cli`: the analyzer for the terminal, scripts and agents.
 
+mod blocks;
 mod check;
 mod columns;
 mod frame;
@@ -49,6 +50,8 @@ enum Command {
     Frame(frame::FrameArgs),
     /// The syntax of its headers, field by field: SPS, PPS, SEI, slices
     Headers(headers::HeadersArgs),
+    /// Its blocks: a list, a map of the QP, or all about one of them
+    Blocks(blocks::BlocksArgs),
     /// Its frames, or groups of them: size, QP, time and more
     Frames(frames::FramesArgs),
 }
@@ -59,6 +62,7 @@ fn run(cli: Cli) -> Result<ExitCode, Failure> {
         Command::Check(args) => check::run(args)?,
         Command::Frame(args) => (frame::run(args)?, false),
         Command::Headers(args) => (headers::run(args)?, false),
+        Command::Blocks(args) => (blocks::run(args)?, false),
         Command::Frames(args) => (frames::run(args)?, false),
     };
     report.print(cli.json)?;
@@ -66,12 +70,13 @@ fn run(cli: Cli) -> Result<ExitCode, Failure> {
 }
 
 fn main() -> ExitCode {
-    let one = |help| format!("{help}\n\n{}", select::ONE_HELP);
+    let one = |help: &str| format!("{help}\n\n{}", select::ONE_HELP);
     let command = Cli::command().mut_subcommands(|c| match c.get_name() {
         "check" => c.after_help(select::HELP),
         "frames" => c.after_help(frames::columns_help()),
         "frame" => c.after_help(one(frame::HELP)),
         "headers" => c.after_help(one(headers::HELP)),
+        "blocks" => c.after_help(one(&blocks::help())),
         _ => c,
     });
     let cli = Cli::from_arg_matches(&command.get_matches()).unwrap_or_else(|e| e.exit());
