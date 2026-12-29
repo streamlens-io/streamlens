@@ -12,10 +12,10 @@ use crate::widgets::overlays::{self, Overlay};
 use crate::widgets::overview;
 use crate::worker::{self, Command};
 
-use streamlens_core::Source;
+use streamlens_core::{goto, Source};
 use streamlens_types::Capture;
 
-use super::{dialogs, goto, App, DiffMode, Message, Pane, Playback, Stage};
+use super::{dialogs, App, DiffMode, Message, Pane, Playback, Stage};
 
 impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {

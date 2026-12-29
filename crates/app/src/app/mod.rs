@@ -11,7 +11,7 @@ use std::sync::Arc;
 use iced::keyboard;
 use iced::widget::{button, column, container, pane_grid, row, text, PaneGrid};
 use iced::{Element, Fill, Subscription, Task, Theme};
-use streamlens_core::{DecodedFrame, Source, StreamIndex, SweepFrame};
+use streamlens_core::{DecodedFrame, Problems, Source, StreamIndex, SweepFrame};
 use streamlens_types::{Capture, FrameType};
 
 use crate::panels::{self, DockTab, Tab};
@@ -24,7 +24,6 @@ use crate::worker::{self, Command};
 
 mod chrome;
 mod dialogs;
-mod goto;
 mod panes;
 mod update;
 
@@ -144,7 +143,7 @@ pub struct App {
 
     panes: pane_grid::State<Pane>,
     dock: DockTab,
-    problems: panels::problems::State,
+    problems: Problems,
     bytes: panels::bytes::State,
     error: Option<String>,
 
@@ -335,7 +334,7 @@ impl App {
             headers: panels::headers::State::default(),
             panes,
             dock: DockTab::default(),
-            problems: panels::problems::State::default(),
+            problems: Problems::default(),
             bytes: panels::bytes::State::default(),
             error: None,
             sweep: Vec::new(),
