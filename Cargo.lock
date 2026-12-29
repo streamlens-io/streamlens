@@ -4006,6 +4006,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "env_logger",
+ "png",
  "serde_json",
  "streamlens-core",
  "streamlens-types",

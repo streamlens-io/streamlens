@@ -6,6 +6,7 @@ mod columns;
 mod frame;
 mod frames;
 mod headers;
+mod image;
 mod info;
 mod output;
 mod select;
@@ -22,7 +23,7 @@ Exit codes:
   0  done
   1  check found errors (with --strict: or warnings)
   2  wrong arguments, or a frame that the stream does not have
-  3  the file or the frame cannot be read";
+  3  the file or the frame cannot be read, or the image not written";
 
 /// Analyzes H.264 and H.265 streams.
 ///
@@ -52,6 +53,8 @@ enum Command {
     Headers(headers::HeadersArgs),
     /// Its blocks: a list, a map of the QP, or all about one of them
     Blocks(blocks::BlocksArgs),
+    /// Its picture as a PNG file, with the QP, the motion and more drawn on it
+    Image(image::ImageArgs),
     /// Its frames, or groups of them: size, QP, time and more
     Frames(frames::FramesArgs),
 }
@@ -63,6 +66,7 @@ fn run(cli: Cli) -> Result<ExitCode, Failure> {
         Command::Frame(args) => (frame::run(args)?, false),
         Command::Headers(args) => (headers::run(args)?, false),
         Command::Blocks(args) => (blocks::run(args)?, false),
+        Command::Image(args) => (image::run(args)?, false),
         Command::Frames(args) => (frames::run(args)?, false),
     };
     report.print(cli.json)?;
@@ -77,6 +81,7 @@ fn main() -> ExitCode {
         "frame" => c.after_help(one(frame::HELP)),
         "headers" => c.after_help(one(headers::HELP)),
         "blocks" => c.after_help(one(&blocks::help())),
+        "image" => c.after_help(one(&image::help())),
         _ => c,
     });
     let cli = Cli::from_arg_matches(&command.get_matches()).unwrap_or_else(|e| e.exit());

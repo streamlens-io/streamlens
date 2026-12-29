@@ -38,6 +38,7 @@ streamlens-cli frame video.mp4 132                # everything about frame 132
 streamlens-cli headers video.mp4 key:1 --nal SPS  # the SPS, field by field
 streamlens-cli blocks video.mp4 132 --map qp      # the QP of each part of the picture
 streamlens-cli blocks video.mp4 132 --at 640,360  # everything about one block
+streamlens-cli image video.mp4 132 --overlay qp -o qp.png
 ```
 
 `--help` of a command lists its columns and the ways to select frames.

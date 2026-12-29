@@ -229,6 +229,8 @@ JSON, so both have the same names. `columns.rs` holds what a column is; the
 lists in `frames.rs` give `--show`, `--sort`, the output and the help.
 `select.rs` reads the frames that a command works on. `stream.rs` opens the
 stream and decodes only the frames that a command needs.
+`image.rs` draws the shapes of `overlays.rs` on the CPU, as the shaders of the
+app do on the GPU.
 
 ## Reading order
 
