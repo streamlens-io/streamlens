@@ -1236,6 +1236,7 @@ mod tests {
                     loop_filter: None,
                     coefficients: None,
                 }),
+                is_damaged: false,
             };
             let mut mouse = Self {
                 frame: Arc::new(frame),

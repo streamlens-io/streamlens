@@ -1,9 +1,12 @@
 //! Checks over the frames of the whole stream.
 
+use std::sync::Arc;
+
 use streamlens_syntax::diag::{Diagnostics, Severity};
 use streamlens_types::FrameRecord;
 
 use crate::chunked::Chunked;
+use crate::decode::DecodedFrame;
 use crate::index::StreamIndex;
 use crate::Error;
 
@@ -87,12 +90,24 @@ pub(crate) fn missing_end(last: u32, frames_end: i64, span: (i64, i64), diags: &
     }
 }
 
-/// How bad it is that a frame has no picture, and why.
-pub(crate) fn without_picture(
+/// What is wrong with the decoded picture of a frame.
+pub fn picture_problem(
     index: &StreamIndex,
     decode_index: u32,
-    error: &Error,
-) -> (Severity, String) {
+    picture: &Result<Arc<DecodedFrame>, Error>,
+) -> Option<(Severity, String)> {
+    match picture {
+        Ok(frame) if frame.is_damaged => {
+            let message = "the picture has errors: the decoder could not read all of its blocks";
+            Some((Severity::Error, message.into()))
+        }
+        Ok(_) => None,
+        Err(e) => Some(without_picture(index, decode_index, e)),
+    }
+}
+
+/// How bad it is that a frame has no picture, and why.
+fn without_picture(index: &StreamIndex, decode_index: u32, error: &Error) -> (Severity, String) {
     /// Pictures a decoder can hold back (sps_max_dec_pic_buffering).
     const MAX_HELD: usize = 16;
     let i = decode_index as usize;

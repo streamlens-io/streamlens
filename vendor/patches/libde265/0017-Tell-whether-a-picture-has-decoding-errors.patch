@@ -1,0 +1,45 @@
+From 3ea1cd489f7c7dca8b2b07ef543e583c121cbbf0 Mon Sep 17 00:00:00 2001
+From: vendor <vendor@localhost>
+Date: Tue, 29 Dec 2026 23:57:15 +0100
+Subject: [PATCH] Tell whether a picture has decoding errors
+
+---
+ libde265/de265_internals.cc | 5 +++++
+ libde265/de265_internals.h  | 5 +++++
+ 2 files changed, 10 insertions(+)
+
+diff --git a/libde265/de265_internals.cc b/libde265/de265_internals.cc
+index b44fae1..b60aeb4 100644
+--- a/libde265/de265_internals.cc
++++ b/libde265/de265_internals.cc
+@@ -187,6 +187,11 @@ LIBDE265_API int de265_internals_get_image_poc(const struct de265_image* img)
+   return img->PicOrderCntVal;
+ }
+ 
++LIBDE265_API int de265_internals_has_decoding_errors(const struct de265_image* img)
++{
++  return img->integrity == INTEGRITY_DECODING_ERRORS || img->integrity == INTEGRITY_NOT_DECODED;
++}
++
+ 
+ LIBDE265_API void de265_internals_get_conformance_window_offset(const struct de265_image* img,
+                                                                 int* x, int* y)
+diff --git a/libde265/de265_internals.h b/libde265/de265_internals.h
+index b055565..6b11254 100644
+--- a/libde265/de265_internals.h
++++ b/libde265/de265_internals.h
+@@ -158,6 +158,11 @@ LIBDE265_API void de265_internals_get_CB_bits(const struct de265_image* img,
+  */
+ LIBDE265_API int de265_internals_get_image_poc(const struct de265_image* img);
+ 
++/* 1 when the data of this picture had errors, so that parts of it are not
++   decoded or wrong. Errors in the pictures it refers to do not count.
++ */
++LIBDE265_API int de265_internals_has_decoding_errors(const struct de265_image* img);
++
+ /*
+  * Position of the output picture (the conformance window) in the coded one,
+  * in luma samples.
+-- 
+2.39.5 (Apple Git-154)
+

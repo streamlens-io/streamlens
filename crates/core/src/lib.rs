@@ -16,6 +16,7 @@ mod source;
 pub mod sweep;
 
 pub use cache::DEFAULT_MEMORY_LIMIT;
+pub use checks::picture_problem;
 pub use decode::{DecodeService, DecodedFrame};
 pub use index::{IndexProgress, StreamIndex};
 pub use indexer::Indexer;

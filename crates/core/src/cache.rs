@@ -148,6 +148,7 @@ mod tests {
                 loop_filter: None,
                 coefficients: None,
             }),
+            is_damaged: false,
         }
     }
 

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use streamlens_syntax::diag::Diagnostics;
 use streamlens_types::{PlanarImage, PredMode};
 
-use crate::checks;
+use crate::checks::picture_problem;
 use crate::metrics::{self, Metric};
 use crate::session::Session;
 
@@ -31,7 +31,7 @@ pub struct SweepFrame {
 pub struct SweepBatch {
     /// Decode index and data of each decoded frame.
     pub frames: Vec<(u32, SweepFrame)>,
-    /// Frames without a picture.
+    /// Frames without a picture or with a damaged one.
     pub problems: Diagnostics,
 }
 
@@ -131,15 +131,14 @@ fn sweep_thread(
             continue;
         }
 
-        let frame = match session.frame(decode_idx) {
-            Ok(f) => f,
-            Err(e) => {
-                let (severity, message) = checks::without_picture(&index, decode_idx, &e);
-                batch.problems.push(decode_idx, severity, message);
-                decode_idx += 1;
-                send_full(decode_idx, n, &mut batch);
-                continue;
-            }
+        let picture = session.frame(decode_idx);
+        if let Some((severity, message)) = picture_problem(&index, decode_idx, &picture) {
+            batch.problems.push(decode_idx, severity, message);
+        }
+        let Ok(frame) = picture else {
+            decode_idx += 1;
+            send_full(decode_idx, n, &mut batch);
+            continue;
         };
 
         // Bit sums from CU analysis.

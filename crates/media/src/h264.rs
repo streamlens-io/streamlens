@@ -178,10 +178,12 @@ unsafe fn extract_picture(avframe: *const AVFrame, arenas: &mut Arenas) -> Resul
         tag as i32,
         arenas,
     );
+    let errors = FF_DECODE_ERROR_DECODE_SLICES | FF_DECODE_ERROR_CONCEALMENT_ACTIVE;
     Ok(Picture {
         tag,
         image,
         analysis,
+        is_damaged: f.decode_error_flags & errors as i32 != 0,
     })
 }
 
