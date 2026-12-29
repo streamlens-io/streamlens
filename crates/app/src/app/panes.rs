@@ -2,11 +2,13 @@
 
 use iced::widget::{button, column, container, row, shader, space, text};
 use iced::{Element, Fill};
+use streamlens_core::color::ColorMatrix;
+use streamlens_core::overlays::Overlay;
+use streamlens_types::Codec;
 
 use crate::panels::{self, DockTab, Tab};
 use crate::theme;
-use crate::widgets::frame_view::{self, ChannelMode, ColorMatrix, FrameView, Zoom};
-use crate::widgets::overlays::Overlay;
+use crate::widgets::frame_view::{self, ChannelMode, FrameView, Zoom};
 
 use super::{App, DiffMode, Message, Playback, Stage};
 
@@ -141,7 +143,11 @@ impl App {
         for overlay in Overlay::ALL {
             let entries = codec.map_or(&[][..], |c| overlay.legend(c));
             for &(name, color) in entries.iter().filter(|_| self.overlays.is_on(overlay)) {
-                legend = legend.push(text(name).size(11).color(color));
+                legend = legend.push(text(name).size(11).color(iced::Color::from(color)));
+            }
+            let is_sao = overlay == Overlay::Sao && self.overlays.is_on(overlay);
+            if is_sao && codec == Some(Codec::H264) {
+                legend = legend.push(text("no SAO in H.264").size(11).color(theme::DIM));
             }
         }
         let below = row![caption, space::horizontal(), legend];

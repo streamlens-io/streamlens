@@ -10,9 +10,9 @@ use iced::mouse;
 use iced::wgpu;
 use iced::widget::shader::{self, Viewport};
 use iced::{Event, Rectangle};
+use streamlens_core::color::{sample_range, ColorMatrix};
+use streamlens_core::overlays::{Glyph, Segment, DIGIT_FONT};
 use streamlens_core::DecodedFrame;
-
-use super::overlays::{Glyph, Segment};
 
 /// Zoom limits: 12.5%–800%.
 pub const MIN_ZOOM: f32 = 0.125;
@@ -36,43 +36,6 @@ pub enum ChannelMode {
     Y,
     U,
     V,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ColorMatrix {
-    Bt601,
-    #[default]
-    Bt709,
-    Bt2020,
-    /// No conversion: the planes are G, B and R.
-    Rgb,
-}
-
-impl ColorMatrix {
-    /// From matrix_coefficients (H.273 table 4). Streams that do not declare
-    /// a matrix, or one without a conversion here, get BT.709.
-    pub fn from_coefficients(code: Option<u8>) -> Self {
-        match code {
-            Some(0) => Self::Rgb,
-            Some(5 | 6) => Self::Bt601,
-            Some(9) => Self::Bt2020,
-            _ => Self::Bt709,
-        }
-    }
-}
-
-/// Offset and scale of luma, then of chroma, that turn normalized samples
-/// into 0..1 and -0.5..0.5 (H.273 equations 20 to 31).
-fn sample_range(bit_depth: u8, full_range: bool) -> [f32; 4] {
-    let max = ((1u32 << bit_depth) - 1) as f32;
-    let unit = (1u32 << (bit_depth - 8)) as f32;
-    let center = 128.0 * unit / max;
-    if full_range {
-        [0.0, 1.0, center, 1.0]
-    } else {
-        let scale = |steps: f32| max / (steps * unit);
-        [16.0 * unit / max, scale(219.0), center, scale(224.0)]
-    }
 }
 
 pub struct FrameView<'a> {
@@ -1127,21 +1090,6 @@ mod pipeline {
         unsafe { std::slice::from_raw_parts(v.as_ptr().cast(), 16) }
     }
 
-    /// 5x7 bitmap font strip for '0'-'9' and '-' (row bits, MSB = left).
-    const DIGIT_FONT: [[u8; 7]; 11] = [
-        [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E], // 0
-        [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E], // 1
-        [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F], // 2
-        [0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E], // 3
-        [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02], // 4
-        [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E], // 5
-        [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E], // 6
-        [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08], // 7
-        [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E], // 8
-        [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C], // 9
-        [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00], // -
-    ];
-
     fn build_digit_atlas(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Texture {
         let (gw, gh, n) = (5u32, 7u32, DIGIT_FONT.len() as u32);
         let mut pixels = vec![0u8; (gw * n * gh) as usize];
@@ -1291,23 +1239,6 @@ mod tests {
 
         fn release(&mut self, at: (f32, f32)) -> Option<Interaction> {
             self.send(mouse::Event::ButtonReleased(mouse::Button::Left), at)
-        }
-    }
-
-    /// Black, white and neutral chroma of each depth and range.
-    #[test]
-    fn sample_range_maps_the_nominal_levels() {
-        for (depth, full, black, white, center) in [
-            (8, false, 16.0, 235.0, 128.0),
-            (8, true, 0.0, 255.0, 128.0),
-            (10, false, 64.0, 940.0, 512.0),
-            (10, true, 0.0, 1023.0, 512.0),
-        ] {
-            let max = ((1 << depth) - 1) as f32;
-            let [offset, scale, chroma_offset, _] = sample_range(depth, full);
-            assert!(((black / max - offset) * scale).abs() < 1e-5);
-            assert!(((white / max - offset) * scale - 1.0).abs() < 1e-5);
-            assert!((center / max - chroma_offset).abs() < 1e-5);
         }
     }
 

@@ -27,15 +27,16 @@ struct VertexOutput {
 }
 
 const GLYPH_COUNT: f32 = 11.0;
-// Hide text when a 16px block is narrower than ~40 screen px.
-const MIN_ZOOM_FOR_TEXT: f32 = 2.5;
+// Hide text when a 16px block is narrower than ~40 screen px. The same as
+// MIN_VALUE_ZOOM in core.
+const MIN_VALUE_ZOOM: f32 = 2.5;
 
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32, instance: Instance) -> VertexOutput {
     var out: VertexOutput;
     let corner = vec2<f32>(f32(index & 1u), f32((index >> 1u) & 1u));
 
-    if uniforms.params.y < MIN_ZOOM_FOR_TEXT {
+    if uniforms.params.y < MIN_VALUE_ZOOM {
         out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0); // degenerate: culled
         out.uv = vec2<f32>(0.0);
         out.color = vec4<f32>(0.0);

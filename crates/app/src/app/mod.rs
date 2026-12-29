@@ -11,14 +11,15 @@ use std::sync::Arc;
 use iced::keyboard;
 use iced::widget::{button, column, container, pane_grid, row, text, PaneGrid};
 use iced::{Element, Fill, Subscription, Task, Theme};
+use streamlens_core::color::ColorMatrix;
+use streamlens_core::overlays::{Glyph, Overlay, OverlaySettings, Segment};
 use streamlens_core::{DecodedFrame, Problems, Source, StreamIndex, SweepFrame};
 use streamlens_types::{Capture, FrameType};
 
 use crate::panels::{self, DockTab, Tab};
 use crate::settings::Settings;
 use crate::widgets::barchart::{self, ChartOrder};
-use crate::widgets::frame_view::{self, ChannelMode, ColorMatrix, Zoom};
-use crate::widgets::overlays::{Glyph, Overlay, OverlaySettings, Segment};
+use crate::widgets::frame_view::{self, ChannelMode, Zoom};
 use crate::widgets::overview;
 use crate::worker::{self, Command};
 

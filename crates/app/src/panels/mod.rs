@@ -153,7 +153,7 @@ fn nav_row_colored(label: String, target: u32, color: iced::Color) -> Element<'s
         .into()
 }
 
-/// Colors matching the Types overlay palette (overlays::type_color).
+/// Colors matching the Types overlay palette (`type_color` in core).
 fn pred_mode_color(mode: PredMode) -> iced::Color {
     match mode {
         PredMode::Intra => iced::Color::from_rgb(0.90, 0.20, 0.20),
