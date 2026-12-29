@@ -1,0 +1,80 @@
+//! `streamlens-cli`: the analyzer for the terminal, scripts and agents.
+
+mod check;
+mod columns;
+mod frames;
+mod info;
+mod output;
+mod select;
+mod stream;
+
+use std::process::ExitCode;
+
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+
+use output::Failure;
+
+const EXIT_CODES: &str = "\
+Exit codes:
+  0  done
+  1  check found errors (with --strict: or warnings)
+  2  wrong arguments, or a frame that the stream does not have
+  3  the file or the frame cannot be read";
+
+/// Analyzes H.264 and H.265 streams.
+///
+/// Results go to stdout, everything else to stderr.
+#[derive(Parser)]
+#[command(name = "streamlens-cli", version, after_help = EXIT_CODES)]
+struct Cli {
+    /// Print JSON with the same names as the text. Unknown values are null
+    #[arg(long, global = true)]
+    json: bool,
+    /// Print the messages of the decoders, too
+    #[arg(long, global = true)]
+    verbose: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// What the stream is: format, size, frame rate, number of problems
+    Info(info::InfoArgs),
+    /// What is wrong with it: damage, lost pictures, bad timestamps
+    Check(check::CheckArgs),
+    /// Its frames, or groups of them: size, QP, time and more
+    Frames(frames::FramesArgs),
+}
+
+fn run(cli: Cli) -> Result<ExitCode, Failure> {
+    let (report, has_problems) = match cli.command {
+        Command::Info(args) => (info::run(args)?, false),
+        Command::Check(args) => check::run(args)?,
+        Command::Frames(args) => (frames::run(args)?, false),
+    };
+    report.print(cli.json)?;
+    Ok(ExitCode::from(has_problems as u8))
+}
+
+fn main() -> ExitCode {
+    let command = Cli::command()
+        .mut_subcommand("frames", |c| c.after_help(frames::columns_help()))
+        .mut_subcommand("check", |c| c.after_help(select::HELP));
+    let cli = Cli::from_arg_matches(&command.get_matches()).unwrap_or_else(|e| e.exit());
+
+    let level = if cli.verbose { "info" } else { "off" };
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(level)).init();
+    if !cli.verbose {
+        streamlens_core::silence_ffmpeg();
+    }
+
+    let (code, message) = match run(cli) {
+        Ok(code) => return code,
+        Err(Failure::Closed) => return ExitCode::SUCCESS,
+        Err(Failure::Usage(message)) => (2, message),
+        Err(Failure::Read(message)) => (3, message),
+    };
+    eprintln!("error: {message}");
+    ExitCode::from(code)
+}

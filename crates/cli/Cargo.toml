@@ -1,0 +1,13 @@
+[package]
+name = "streamlens-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+streamlens-types = { workspace = true }
+streamlens-core = { workspace = true }
+clap = { version = "4.6", features = ["derive"] }
+env_logger = { workspace = true }
+# JSON objects keep the order of their columns.
+serde_json = { workspace = true, features = ["preserve_order"] }

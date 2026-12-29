@@ -29,14 +29,15 @@ crates/
   media/    streamlens-media    — all FFI: libavformat demuxer + the two
                                   analysis decoders
   core/     streamlens-core     — indexing, decode service, playback, cache,
-                                  metrics; the only crate the UI talks to
+                                  metrics; the only crate app and cli talk to
   app/      streamlens (bin)    — iced application
+  cli/      streamlens-cli (bin) — the same data in the terminal
 vendor/     patched-decoder prefixes (gitignored) + C smoke tests
 fixtures/   small committed test streams + generate.sh
 packaging/  macOS .app/.dmg and Linux AppImage scripts
 ```
 
-Dependency direction: `types ← syntax ← core ← app` and
+Dependency direction: `types ← syntax ← core ← app, cli` and
 `types ← media ← core`. Nothing below `app` knows about iced; no crate but
 `media` calls C.
 
@@ -216,6 +217,15 @@ dock at the bottom (Errors, DPB, Bytes), which the status bar opens and
 closes. Bytes shows one NAL through `widgets/hex_view.rs`, a canvas that
 scrolls by itself and draws only the visible rows.
 `stages.rs` the stage/diff image conversions.
+
+## Command line tool (`crates/cli`)
+
+`streamlens-cli` is a second front end on `streamlens-core`, without a window.
+A command returns a `Report` (`output.rs`), which prints itself as text or as
+JSON, so both have the same names. `columns.rs` holds what a column is; the
+lists in `frames.rs` give `--show`, `--sort`, the output and the help.
+`select.rs` reads the frames that a command works on. `stream.rs` opens the
+stream and decodes only the frames that a command needs.
 
 ## Reading order
 

@@ -25,7 +25,7 @@ pub use indexer::Indexer;
 pub use playback::{Playback, Step};
 pub use problems::{ProblemGroup, Problems};
 pub use session::{estimated_frame_bytes, RecordedAu, Session};
-pub use streamlens_media::Source;
+pub use streamlens_media::{silence_ffmpeg, Source};
 /// The decoded picture buffer, in [`StreamIndex::analysis`].
 pub use streamlens_syntax::analyzer::HeldPicture;
 /// The problems the index found.

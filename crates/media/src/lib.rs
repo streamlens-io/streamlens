@@ -13,7 +13,7 @@ mod h265;
 mod input;
 
 pub use decode::{open_decoder, Decoder, Picture};
-pub use demux::{AccessUnit, Demuxer};
+pub use demux::{silence_ffmpeg, AccessUnit, Demuxer};
 pub use input::Source;
 
 #[derive(Debug, thiserror::Error)]

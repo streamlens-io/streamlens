@@ -1,6 +1,8 @@
 //! Container demuxing with libavformat: yields the first H.264/H.265 track
 //! of a file as Annex B access units, one per picture.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use streamlens_types::Codec;
 
 use crate::annexb::{self, LengthPrefixed};
@@ -8,6 +10,15 @@ use crate::ffi::ffmpeg::*;
 use crate::ffi::{av_error_string, AVERROR_EOF, AV_NOPTS_VALUE};
 use crate::input::{self, Source};
 use crate::Error;
+
+static IS_SILENT: AtomicBool = AtomicBool::new(false);
+
+/// Turns off the messages that FFmpeg writes to stderr.
+pub fn silence_ffmpeg() {
+    IS_SILENT.store(true, Ordering::Relaxed);
+    // SAFETY: only sets a global level.
+    unsafe { av_log_set_level(AV_LOG_QUIET) };
+}
 
 /// One access unit as read from the container. Borrows the demuxer;
 /// valid until the next [`Demuxer::read`] call.
@@ -76,8 +87,9 @@ impl Demuxer {
         // whatever was allocated when an early return happens.
         unsafe {
             // Info level logs every HLS segment open.
-            static QUIET: std::sync::Once = std::sync::Once::new();
-            QUIET.call_once(|| av_log_set_level(AV_LOG_WARNING as i32));
+            if !IS_SILENT.load(Ordering::Relaxed) {
+                av_log_set_level(AV_LOG_WARNING as i32);
+            }
             d.fmt = avformat_alloc_context();
             if d.fmt.is_null() {
                 return Err(Error::Ffmpeg {

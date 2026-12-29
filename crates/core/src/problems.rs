@@ -39,7 +39,7 @@ impl Problems {
         self.read = index.diagnostics.len();
     }
 
-    fn add(&mut self, severity: Severity, message: &str, decode_index: u32) {
+    pub fn add(&mut self, severity: Severity, message: &str, decode_index: u32) {
         let i = self.group(severity, message);
         self.groups[i].count += 1;
         self.groups[i].frames.insert(decode_index);
