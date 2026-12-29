@@ -15,6 +15,14 @@ Frames:
                above. 100.. goes to the end, ..20 starts at the first frame.
                A range of times or disp: goes by the order of display.";
 
+/// For the commands that work on one frame.
+pub const ONE_HELP: &str = "\
+Frame:
+  132          frame 132 in the order of the file (decode order), from 0
+  disp:130     frame 130 in the order of display, from 0
+  key:3        the third keyframe
+  1:23.5  90s  the picture on the screen at this time from the start";
+
 /// One frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Point {
@@ -33,7 +41,10 @@ pub enum Selection {
 }
 
 fn invalid(text: &str) -> String {
-    format!("cannot read the frame \"{text}\"\n\n{HELP}")
+    match text.contains("..") {
+        true => "this command works on one frame, not on a range".into(),
+        false => "use a number, disp:130, key:3 or a time such as 1:23.5".into(),
+    }
 }
 
 pub fn parse_point(text: &str) -> Result<Point, String> {

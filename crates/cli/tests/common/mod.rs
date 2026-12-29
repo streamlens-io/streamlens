@@ -52,6 +52,17 @@ impl Broken {
         Self(path)
     }
 
+    /// Wrong bytes in the slices of frame 40 of `h264_prog.264`.
+    pub fn frame_40() -> Self {
+        let good = fixture("h264_prog.264");
+        let frame = json(&["frames", &good, "40", "--show", "offset,size"]);
+        let value = |name| column(&frame, name)[0].as_u64().unwrap() as usize;
+        let middle = value("offset") + value("size") / 2;
+        Self::new("h264_prog.264", |data| {
+            data[middle..middle + 8].iter_mut().for_each(|b| *b ^= 0x55)
+        })
+    }
+
     pub fn path(&self) -> &str {
         self.0.to_str().unwrap()
     }

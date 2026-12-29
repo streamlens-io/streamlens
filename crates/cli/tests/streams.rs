@@ -127,18 +127,7 @@ fn check_finds_damage_that_only_the_decoder_sees() {
     assert_eq!((&good["errors"], &good["warnings"]), (&json!(0), &json!(0)));
     assert_eq!(text(&["check", &fixture("h264_prog.264")]).0, 0);
 
-    let frame = &json(&[
-        "frames",
-        &fixture("h264_prog.264"),
-        "40",
-        "--show",
-        "offset,size",
-    ]);
-    let value = |name| column(frame, name)[0].as_u64().unwrap() as usize;
-    let middle = value("offset") + value("size") / 2;
-    let broken = Broken::new("h264_prog.264", |data| {
-        data[middle..middle + 8].iter_mut().for_each(|b| *b ^= 0x55)
-    });
+    let broken = Broken::frame_40();
     let file = broken.path();
     let check = json(&["check", file]);
     assert_eq!(check["errors"], 1);

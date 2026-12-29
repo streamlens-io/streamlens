@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use streamlens_core::{
-    goto, picture_problem, BlockStats, Error, Session, Severity, Source, StreamIndex,
+    goto, picture_problem, BlockStats, Error, RecordedAu, Session, Severity, Source, StreamIndex,
 };
 
 use crate::output::{Failure, Progress};
@@ -94,6 +94,18 @@ impl Stream {
         let mut before = before.filter_map(|d| self.index.decode_for_display(d));
         let before = before.find(|&d| !self.index.frames[d as usize].is_trimmed)?;
         Some(time - self.time(before)?)
+    }
+
+    /// Number of the GOP of a frame, as in `key:3`; 0 before the first
+    /// keyframe.
+    pub fn gop(&self, frame: u32) -> i64 {
+        let before = self.index.frames.iter().take(frame as usize + 1);
+        before.filter(|f| f.is_keyframe).count() as i64
+    }
+
+    /// The syntax of the headers of a frame.
+    pub fn headers(&mut self, frame: u32) -> Result<RecordedAu, Failure> {
+        Ok(self.session.headers(frame)?)
     }
 
     /// Decodes `frames` (ascending) and calls `each` for every one of them.

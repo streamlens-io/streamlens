@@ -93,6 +93,7 @@ pub fn run(args: CheckArgs) -> Result<(Report, bool), Failure> {
         ]
     });
     let table = Table {
+        name: "rows",
         columns: vec![
             ("severity", ""),
             ("count", ""),
@@ -123,6 +124,6 @@ pub fn run(args: CheckArgs) -> Result<(Report, bool), Failure> {
         true => summary,
         false => format!("\n{summary}"),
     });
-    report.table = Some(table);
+    report.tables = vec![table];
     Ok((report, errors > 0 || (args.strict && warnings > 0)))
 }

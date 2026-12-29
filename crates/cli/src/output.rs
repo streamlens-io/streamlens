@@ -18,11 +18,13 @@ pub enum Cell {
     /// A number and its decimals in the text.
     Number(f64, usize),
     Text(String),
-    /// Text shows nothing for false.
     Flag(bool),
     /// Lowest and highest value.
     Range(i64, i64),
     List(Vec<i64>),
+    Names(Vec<String>),
+    /// Hexadecimal; the text has only the first ones.
+    Bytes(Vec<u8>),
 }
 
 impl Cell {
@@ -59,10 +61,14 @@ impl Cell {
             Cell::Number(v, decimals) => format!("{v:.decimals$}"),
             // One value stays on one line.
             Cell::Text(v) => v.replace(['\n', '\r'], " "),
-            Cell::Flag(v) => if *v { "yes" } else { "" }.into(),
+            Cell::Flag(v) => if *v { "yes" } else { "no" }.into(),
             Cell::Range(low, high) => format!("{low}..{high}"),
             Cell::List(v) if v.is_empty() => "-".into(),
             Cell::List(v) => join(v, ","),
+            Cell::Names(v) if v.is_empty() => "-".into(),
+            Cell::Names(v) => v.join(", "),
+            Cell::Bytes(v) if v.len() > 16 => format!("{}…", hex(&v[..16])),
+            Cell::Bytes(v) => hex(v),
         }
     }
 
@@ -75,12 +81,21 @@ impl Cell {
             Cell::Flag(v) => json!(v),
             Cell::Range(low, high) => json!([low, high]),
             Cell::List(v) => json!(v),
+            Cell::Names(v) => json!(v),
+            Cell::Bytes(v) => json!(hex(v)),
         }
     }
 
     fn is_text(&self) -> bool {
-        matches!(self, Cell::Text(_) | Cell::List(_) | Cell::Flag(_))
+        !matches!(
+            self,
+            Cell::Unknown | Cell::Int(_) | Cell::Number(..) | Cell::Range(..)
+        )
     }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The place of a value in a sorted list: the highest number first, or the
@@ -95,7 +110,7 @@ impl Order {
     /// A range counts by its highest value, a list by its length.
     pub fn of(cell: &Cell, is_reversed: bool) -> Self {
         let number = match cell {
-            Cell::Unknown | Cell::Text(_) => None,
+            Cell::Unknown | Cell::Text(_) | Cell::Names(_) | Cell::Bytes(_) => None,
             Cell::Int(v) | Cell::Range(_, v) => Some(*v as f64),
             Cell::Number(v, _) => Some(*v),
             Cell::Flag(v) => Some(*v as u8 as f64),
@@ -165,6 +180,8 @@ pub type Field = (&'static str, &'static str, Cell);
 
 /// Rows of equal columns.
 pub struct Table {
+    /// Its name in the JSON output: `rows` for the main one.
+    pub name: &'static str,
     /// Name and unit (may be empty) of each column.
     pub columns: Vec<(&'static str, &'static str)>,
     pub rows: Vec<Vec<Cell>>,
@@ -210,7 +227,7 @@ impl Table {
     }
 
     fn write_json(&self, out: &mut impl Write) -> io::Result<()> {
-        write!(out, "\"rows\":[")?;
+        write!(out, ",\"{}\":[", self.name)?;
         for (i, row) in self.rows.iter().enumerate() {
             let row: Map<String, Value> = self
                 .columns
@@ -221,18 +238,22 @@ impl Table {
             let comma = if i == 0 { "" } else { "," };
             write!(out, "{comma}\n{}", Value::Object(row))?;
         }
-        write!(out, "\n],\"remaining\":{}", self.remaining)
+        write!(out, "\n]")?;
+        match self.name {
+            "rows" => write!(out, ",\"remaining\":{}", self.remaining),
+            _ => Ok(()),
+        }
     }
 }
 
 /// Everything that a command says. In JSON it is one object: `fields`, then
-/// the parts of `extra`, then the table.
+/// the parts of `extra`, then the tables.
 pub struct Report {
     pub command: &'static str,
     pub fields: Vec<Field>,
     /// Only in the JSON output.
     pub extra: Vec<(&'static str, Value)>,
-    pub table: Option<Table>,
+    pub tables: Vec<Table>,
     /// The last line of the text output.
     pub summary: Option<String>,
 }
@@ -243,7 +264,7 @@ impl Report {
             command,
             fields: Vec::new(),
             extra: Vec::new(),
-            table: None,
+            tables: Vec::new(),
             summary: None,
         }
     }
@@ -268,15 +289,15 @@ impl Report {
             let unit = if space.is_empty() { "" } else { unit };
             writeln!(out, "{name:<width$}  {}{space}{unit}", cell.to_text())?;
         }
-        match &self.table {
-            Some(table) if !table.rows.is_empty() => {
-                if !self.fields.is_empty() {
-                    writeln!(out)?;
-                }
-                table.write_text(out)?;
+        let mut is_first = self.fields.is_empty();
+        for table in self.tables.iter().filter(|t| !t.rows.is_empty()) {
+            if !std::mem::take(&mut is_first) {
+                writeln!(out)?;
             }
-            Some(_) if self.summary.is_none() => writeln!(out, "nothing to show")?,
-            _ => {}
+            table.write_text(out)?;
+        }
+        if is_first && self.summary.is_none() {
+            writeln!(out, "nothing to show")?;
         }
         match &self.summary {
             Some(summary) => writeln!(out, "{summary}"),
@@ -294,7 +315,7 @@ impl Report {
         for (name, value) in &self.extra {
             head.insert(name.to_string(), value.clone());
         }
-        let columns = self.table.iter().flat_map(|t| t.columns.iter().copied());
+        let columns = self.tables.iter().flat_map(|t| t.columns.iter().copied());
         let fields = self.fields.iter().map(|f| (f.0, f.1));
         let units: Map<String, Value> = fields
             .chain(columns)
@@ -304,8 +325,7 @@ impl Report {
         head.insert("units".into(), Value::Object(units));
         let head = Value::Object(head).to_string();
         write!(out, "{}", &head[..head.len() - 1])?;
-        if let Some(table) = &self.table {
-            write!(out, ",")?;
+        for table in &self.tables {
             table.write_json(out)?;
         }
         writeln!(out, "}}")

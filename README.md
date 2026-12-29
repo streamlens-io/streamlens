@@ -34,9 +34,11 @@ streamlens-cli check video.mp4                    # what is wrong with it
 streamlens-cli frames video.mp4 --sort size       # the largest frames
 streamlens-cli frames video.mp4 1:20..1:25 --show size,slice_qp,qp_mean,skip
 streamlens-cli frames video.mp4 --by gop          # bitrate and more per GOP
+streamlens-cli frame video.mp4 132                # everything about frame 132
+streamlens-cli headers video.mp4 key:1 --nal SPS  # the SPS, field by field
 ```
 
-`streamlens-cli help frames` lists the columns and the ways to select frames.
+`--help` of a command lists its columns and the ways to select frames.
 
 ## Build from source
 

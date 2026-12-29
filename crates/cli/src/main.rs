@@ -2,7 +2,9 @@
 
 mod check;
 mod columns;
+mod frame;
 mod frames;
+mod headers;
 mod info;
 mod output;
 mod select;
@@ -43,6 +45,10 @@ enum Command {
     Info(info::InfoArgs),
     /// What is wrong with it: damage, lost pictures, bad timestamps
     Check(check::CheckArgs),
+    /// Everything about one frame: sizes, QP, blocks, references, problems
+    Frame(frame::FrameArgs),
+    /// The syntax of its headers, field by field: SPS, PPS, SEI, slices
+    Headers(headers::HeadersArgs),
     /// Its frames, or groups of them: size, QP, time and more
     Frames(frames::FramesArgs),
 }
@@ -51,6 +57,8 @@ fn run(cli: Cli) -> Result<ExitCode, Failure> {
     let (report, has_problems) = match cli.command {
         Command::Info(args) => (info::run(args)?, false),
         Command::Check(args) => check::run(args)?,
+        Command::Frame(args) => (frame::run(args)?, false),
+        Command::Headers(args) => (headers::run(args)?, false),
         Command::Frames(args) => (frames::run(args)?, false),
     };
     report.print(cli.json)?;
@@ -58,9 +66,14 @@ fn run(cli: Cli) -> Result<ExitCode, Failure> {
 }
 
 fn main() -> ExitCode {
-    let command = Cli::command()
-        .mut_subcommand("frames", |c| c.after_help(frames::columns_help()))
-        .mut_subcommand("check", |c| c.after_help(select::HELP));
+    let one = |help| format!("{help}\n\n{}", select::ONE_HELP);
+    let command = Cli::command().mut_subcommands(|c| match c.get_name() {
+        "check" => c.after_help(select::HELP),
+        "frames" => c.after_help(frames::columns_help()),
+        "frame" => c.after_help(one(frame::HELP)),
+        "headers" => c.after_help(one(headers::HELP)),
+        _ => c,
+    });
     let cli = Cli::from_arg_matches(&command.get_matches()).unwrap_or_else(|e| e.exit());
 
     let level = if cli.verbose { "info" } else { "off" };

@@ -67,11 +67,11 @@ pub fn type_name(t: FrameType) -> &'static str {
 }
 
 /// One frame of the list.
-struct Frame<'a> {
+pub struct Frame<'a> {
     stream: &'a Stream,
-    record: &'a FrameRecord,
+    pub record: &'a FrameRecord,
     /// The block statistics, once the frame is decoded.
-    stats: Option<BlockStats>,
+    pub stats: Option<BlockStats>,
     /// Problem that the decoder found.
     problem: Option<(Severity, String)>,
 }
@@ -83,7 +83,7 @@ impl HasStats for Frame<'_> {
 }
 
 impl<'a> Frame<'a> {
-    fn new(stream: &'a Stream, frame: u32) -> Self {
+    pub fn new(stream: &'a Stream, frame: u32) -> Self {
         Self {
             stream,
             record: &stream.index.frames[frame as usize],
@@ -97,7 +97,7 @@ impl<'a> Frame<'a> {
     }
 
     /// Every problem, the worst one first.
-    fn problems(&self) -> Vec<&(Severity, String)> {
+    pub fn problems(&self) -> Vec<&(Severity, String)> {
         let from_index = self.stream.problems(self.index()).iter();
         let mut problems: Vec<_> = from_index.chain(&self.problem).collect();
         problems.sort_by_key(|p| std::cmp::Reverse(p.0));
@@ -108,7 +108,7 @@ impl<'a> Frame<'a> {
 const FRAME_ALWAYS: &[&str] = &["frame", "type"];
 const FRAME_DEFAULT: &str = "disp,key,time,step,size,slice_qp,problem";
 
-fn frame_columns<'a>() -> Vec<Column<Frame<'a>>> {
+pub fn frame_columns<'a>() -> Vec<Column<Frame<'a>>> {
     let column = |name, unit, about, value| Column {
         name,
         unit,
@@ -447,16 +447,17 @@ impl<'a, R> List<'a, R> {
 
         let mut report = Report::new("frames");
         let cells = |row: &R| self.columns.iter().map(|c| (c.value)(row)).collect();
-        report.table = Some(Table {
+        report.tables = vec![Table {
+            name: "rows",
             columns: self.columns.iter().map(|c| (c.name, c.unit)).collect(),
             rows: rows.iter().map(cells).collect(),
             remaining: total - rows.len(),
-        });
+        }];
         report
     }
 }
 
-fn decode<'s>(stream: &'s Stream, mut frames: Vec<&mut Frame<'s>>) {
+pub fn decode<'s>(stream: &'s Stream, mut frames: Vec<&mut Frame<'s>>) {
     frames.sort_by_key(|f| f.index());
     let numbers: Vec<u32> = frames.iter().map(|f| f.index()).collect();
     let mut frames = frames.into_iter();
