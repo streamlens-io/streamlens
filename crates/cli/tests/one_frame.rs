@@ -80,13 +80,47 @@ fn headers_give_the_values_of_the_syntax() {
     // Only a keyframe has parameter sets.
     assert_eq!(text(&["headers", &file, "30", "--nal", "SPS"]).0, 2);
     // An option without its value explains itself.
-    let missing = run(&["headers", &file, "30", "--nal"]);
+    let missing = run(&["frames", &file, "--show"]);
     let stderr = String::from_utf8(missing.stderr).unwrap();
     assert_eq!(missing.status.code(), Some(2));
-    assert!(stderr.starts_with("error: a value is required for '--nal"));
-    assert!(stderr.contains("such as VPS, SPS"), "{stderr}");
-    let (code, help) = text(&["headers", &file, "30", "--nal", "--help"]);
-    assert_eq!((code, help), text(&["headers", "--help"]));
+    assert!(stderr.starts_with("error: a value is required for '--show"));
+    assert!(stderr.contains("slice_qp"), "{stderr}");
+    let help = text(&["frames", &file, "--show", "--help"]);
+    assert_eq!(help, text(&["frames", "--help"]));
     // A list needs `frames`.
     assert_eq!(text(&["headers", &file, "1..3"]).0, 2);
+}
+
+#[test]
+fn headers_suggest_the_names() {
+    for (name, slice) in [("h264_prog.mp4", "Coded slice"), ("hevc_8bit.mp4", "TRAIL")] {
+        let file = fixture(name);
+        let list = json(&["headers", &file, "key:1", "--nal"]);
+        let nals = list["nals"].as_array().unwrap();
+        assert!(nals.iter().any(|nal| nal["name"] == "SPS"));
+        assert_eq!(list["rows"], Value::Null);
+
+        let list = json(&["headers", &file, "key:1", "--nal", "SPS", "--field"]);
+        let names = column(&list, "field");
+        let has = |field: &str| names.contains(&json!(field));
+        assert!(has("level_idc") || has("general_level_idc"), "{name}");
+        assert!(column(&list, "name").iter().all(|nal| nal == "SPS"));
+
+        let slices = json(&["headers", &file, "30", "--nal", "slice"]);
+        let nal = slices["nals"][0]["name"].as_str().unwrap();
+        assert!(nal.starts_with(slice), "{nal}");
+
+        // The names in the help.
+        let fields = "width height profile level bit_depth time_scale qp \
+                      slice_type order_cnt num_ref deblocking";
+        for field in fields.split_whitespace() {
+            let found = json(&["headers", &file, "key:1", "--field", field]);
+            assert!(!column(&found, "value").is_empty(), "{name} {field}");
+        }
+
+        let wrong = run(&["headers", &file, "key:1", "--field", "heigth"]);
+        let stderr = String::from_utf8(wrong.stderr).unwrap();
+        assert_eq!(wrong.status.code(), Some(2));
+        assert!(stderr.contains("height"), "{stderr}");
+    }
 }

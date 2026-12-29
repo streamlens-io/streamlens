@@ -12,3 +12,4 @@ env_logger = { workspace = true }
 png = "0.18"
 # JSON objects keep the order of their columns.
 serde_json = { workspace = true, features = ["preserve_order"] }
+strsim = "0.11"

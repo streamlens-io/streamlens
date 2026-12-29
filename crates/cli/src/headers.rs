@@ -14,12 +14,11 @@ pub struct HeadersArgs {
     /// Which frame. key:1 has the parameter sets
     #[arg(value_parser = parse_point)]
     frame: Point,
-    /// Only NAL units with this in their name, such as VPS, SPS, PPS, SEI,
-    /// IDR or slice. The list without --nal has the names of the frame
-    #[arg(long, value_name = "NAME")]
+    /// Only NAL units with this in their name. Without a name: list them
+    #[arg(long, value_name = "NAME", num_args = 0..=1, default_missing_value = "")]
     nal: Option<String>,
-    /// Only fields with this in their name, such as qp or poc
-    #[arg(long, value_name = "NAME")]
+    /// Only fields with this in their name. Without a name: list them
+    #[arg(long, value_name = "NAME", num_args = 0..=1, default_missing_value = "")]
     field: Option<String>,
     /// Fields at most; 0 shows all
     #[arg(long, default_value_t = 200)]
@@ -35,9 +34,15 @@ pub fn run(args: HeadersArgs) -> Result<Report, Failure> {
         None => true,
     };
 
+    // H.265 names the slices after their picture, such as TRAIL_R.
+    let wants_slices = (args.nal.as_ref()).is_some_and(|n| n.eq_ignore_ascii_case("slice"));
+
     let (mut nals, mut fields) = (Vec::new(), Vec::new());
+    // Names of the fields, with their NAL unit, each one once.
+    let mut names: Vec<(&str, String)> = Vec::new();
     for (n, nal) in au.nals.iter().enumerate() {
-        if !contains(nal.name, &args.nal) {
+        let is_wanted = contains(nal.name, &args.nal) || (wants_slices && nal.is_vcl);
+        if !is_wanted {
             continue;
         }
         nals.push(vec![
@@ -48,6 +53,13 @@ pub fn run(args: HeadersArgs) -> Result<Report, Failure> {
             Cell::text(nal.error.as_deref().unwrap_or("")),
         ]);
         let mut add = |path: &str, node: &FieldNode| {
+            let name = node.name.split('[').next().unwrap_or_default();
+            if !names
+                .iter()
+                .any(|n| (n.0, n.1.as_str()) == (nal.name, name))
+            {
+                names.push((nal.name, name.into()));
+            }
             if contains(path, &args.field) {
                 fields.push(vec![
                     Cell::Int(n as i64),
@@ -63,10 +75,50 @@ pub fn run(args: HeadersArgs) -> Result<Report, Failure> {
         }
     }
     if let (true, Some(name)) = (nals.is_empty(), &args.nal) {
-        let names: Vec<_> = au.nals.iter().map(|nal| nal.name).collect();
+        let mut names: Vec<_> = au.nals.iter().map(|nal| nal.name).collect();
+        names.dedup();
         let names = names.join(", ");
         return Err(usage(format!(
             "frame {number} has no NAL unit \"{name}\". It has: {names}"
+        )));
+    }
+
+    let is_list = |name: &Option<String>| name.as_deref() == Some("");
+    let mut report = Report::new("headers");
+    report.fields = vec![("frame", "", Cell::Int(number.into()))];
+    let nals = Table {
+        name: "nals",
+        columns: vec![
+            ("nal", ""),
+            ("name", ""),
+            ("size", "bytes"),
+            ("in_file", ""),
+            ("error", ""),
+        ],
+        rows: nals,
+        remaining: 0,
+    };
+    if is_list(&args.field) {
+        let row = |(nal, field)| vec![Cell::text(nal), Cell::text(field)];
+        report.tables = vec![Table {
+            name: "rows",
+            columns: vec![("name", ""), ("field", "")],
+            rows: names.into_iter().map(row).collect(),
+            remaining: 0,
+        }];
+        return Ok(report);
+    }
+    if is_list(&args.nal) && args.field.is_none() {
+        report.tables = vec![nals];
+        return Ok(report);
+    }
+    if let (true, Some(name)) = (fields.is_empty(), &args.field) {
+        let similar = match similar(name, &names).join(", ") {
+            similar if similar.is_empty() => String::new(),
+            similar => format!(" Similar ones: {similar}."),
+        };
+        return Err(usage(format!(
+            "no field has \"{name}\" in its name.{similar} --field without a name lists all"
         )));
     }
 
@@ -74,21 +126,8 @@ pub fn run(args: HeadersArgs) -> Result<Report, Failure> {
     if args.limit > 0 {
         fields.truncate(args.limit);
     }
-    let mut report = Report::new("headers");
-    report.fields = vec![("frame", "", Cell::Int(number.into()))];
     report.tables = vec![
-        Table {
-            name: "nals",
-            columns: vec![
-                ("nal", ""),
-                ("name", ""),
-                ("size", "bytes"),
-                ("in_file", ""),
-                ("error", ""),
-            ],
-            rows: nals,
-            remaining: 0,
-        },
+        nals,
         Table {
             name: "rows",
             columns: vec![
@@ -103,6 +142,21 @@ pub fn run(args: HeadersArgs) -> Result<Report, Failure> {
         },
     ];
     Ok(report)
+}
+
+/// The names that `asked` can be a mistake for, the best one first.
+fn similar<'a>(asked: &str, names: &'a [(&str, String)]) -> Vec<&'a str> {
+    let asked = asked.to_lowercase();
+    let score = |name: &str| {
+        let parts = name.split('_').chain([name]);
+        let scores = parts.map(|part| strsim::jaro_winkler(part, &asked));
+        scores.fold(0.0, f64::max)
+    };
+    let scored = names.iter().map(|(_, name)| (score(name), name.as_str()));
+    let mut scored: Vec<_> = scored.filter(|(score, _)| *score > 0.85).collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(b.1)));
+    scored.dedup();
+    scored.into_iter().take(5).map(|(_, name)| name).collect()
 }
 
 /// Calls `each` for every field below `node` with the names on the way to it.
@@ -132,6 +186,17 @@ fn value(value: &FieldValue) -> Cell {
 }
 
 pub const HELP: &str = "\
+Names for --nal (a part of the name is enough):
+  VPS       layers (H.265)
+  SPS       size, profile, level, bit depth, color, frame rate
+  PPS       entropy coding, first QP, tiles
+  SEI       timecode, HDR, user data and more
+  slice     type, QP and references of each slice
+
+Names for --field, for example:
+  width, height, profile, level, bit_depth, time_scale, qp,
+  slice_type, order_cnt, num_ref, deblocking
+
 field is the path of names in the specification. bit is its position in the
 NAL unit without the emulation prevention bytes; a field with 0 bits is
 calculated. in_file says no for a parameter set that comes from the header of
