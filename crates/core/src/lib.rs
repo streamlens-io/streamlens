@@ -5,6 +5,7 @@ pub mod block_stats;
 pub mod cache;
 mod checks;
 pub mod chunked;
+pub mod coefficients;
 pub mod decode;
 pub mod goto;
 pub mod index;

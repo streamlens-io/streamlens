@@ -180,6 +180,7 @@ decoder uses auto frame threading (4K ≈ 1.8 ms/frame vs 9.8 single-threaded).
 - `problems.rs` — the problems of the stream, equal ones in one group.
 - `goto.rs` — reads a time or a frame number and finds its frame.
 - `block_stats.rs` — QP, prediction modes and motion of one picture.
+- `coefficients.rs` — the transform block and its coefficients at a pixel.
 - `metrics.rs` — PSNR/SSIM/MSE/MSAD/DELTA kernels (8/10-bit).
 
 ## App (`crates/app`)
