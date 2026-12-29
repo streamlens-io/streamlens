@@ -72,6 +72,21 @@ pub(crate) fn timestamps(
     }
 }
 
+/// Compares the end of the last frame with the end of the container, both in
+/// ns: a file that was cut off still declares its full length.
+pub(crate) fn missing_end(last: u32, frames_end: i64, span: (i64, i64), diags: &mut Diagnostics) {
+    /// Other tracks can be a little longer than the video.
+    const TOLERANCE_NS: i64 = 1_000_000_000;
+    let missing = span.0 + span.1 - frames_end;
+    if missing > TOLERANCE_NS {
+        let message = format!(
+            "the video ends {:.1} s before the end that the container declares",
+            missing as f64 / 1e9
+        );
+        diags.push(last, Severity::Warning, message);
+    }
+}
+
 /// How bad it is that a frame has no picture, and why.
 pub(crate) fn without_picture(
     index: &StreamIndex,

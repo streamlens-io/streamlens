@@ -425,6 +425,23 @@ fn indexes_the_frames_of_a_cut_off_mp4() {
     assert_eq!(last.decode_index, 39, "the last frame there is");
 }
 
+/// Matroska reads a cut-off file like a short one.
+#[test]
+fn reports_that_the_end_of_an_mkv_is_missing() {
+    assert_eq!(index("hevc_10bit.mkv").diagnostics.len(), 0);
+    let data = std::fs::read(fixture("hevc_10bit.mkv")).unwrap();
+    let path = std::env::temp_dir().join(format!("streamlens-cut-{}.mkv", std::process::id()));
+    std::fs::write(&path, &data[..data.len() / 2]).unwrap();
+    let index = Indexer.index(&*path, |_| {});
+    std::fs::remove_file(&path).unwrap();
+
+    let index = index.expect("index").0;
+    let last = index.diagnostics.last().expect("the damage is reported");
+    assert_eq!(last.decode_index, index.frames.len() as u32 - 1);
+    let start = "the video ends 1.";
+    assert!(last.message.starts_with(start), "{}", last.message);
+}
+
 /// Serves `data` over HTTP but closes each connection after `limit` bytes of
 /// it. Returns the URL.
 fn serve_with_lost_connection(data: Vec<u8>, limit: usize, name: &str) -> String {

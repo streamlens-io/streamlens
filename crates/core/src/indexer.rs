@@ -482,6 +482,9 @@ impl Builder {
         let mut found = Diagnostics::default();
         let display_to_decode = &self.display_to_decode;
         checks::timestamps(&self.frames, display_to_decode, frame_rate, &mut found);
+        if let Some((end, span)) = self.stats.pts_end.zip(self.span_ns) {
+            checks::missing_end(self.frames.len() as u32 - 1, end, span, &mut found);
+        }
         self.published_diags.extend(found.items);
     }
 
