@@ -1,6 +1,7 @@
 //! Session orchestration: stream indexing, on-demand decoding, caching,
 //! thumbnails and metrics. This is the only crate the UI talks to.
 
+pub mod block_stats;
 pub mod cache;
 mod checks;
 pub mod chunked;
@@ -15,6 +16,7 @@ pub mod session;
 mod source;
 pub mod sweep;
 
+pub use block_stats::BlockStats;
 pub use cache::DEFAULT_MEMORY_LIMIT;
 pub use checks::picture_problem;
 pub use decode::{DecodeService, DecodedFrame};
