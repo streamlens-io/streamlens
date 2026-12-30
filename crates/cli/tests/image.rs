@@ -42,28 +42,58 @@ fn image(name: &str, frame: &str, args: &[&str]) -> Image {
     }
 }
 
+/// The colors of the first frame: FFmpeg decodes it, and the BT.709 formula
+/// (limited range) converts it. FFmpeg 9.1 converts subsampled video wrongly.
+fn expected_colors(name: &str, width: usize, format: &str) -> Vec<u8> {
+    let output = Command::new("ffmpeg")
+        // Without the flag, FFmpeg can round the left crop down (x86).
+        .args(["-v", "error", "-flags", "unaligned", "-i", &fixture(name)])
+        .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", format, "-"])
+        .output()
+        .expect("ffmpeg available");
+    let samples: Vec<f64> = if format.ends_with("10le") {
+        let pairs = output.stdout.chunks_exact(2);
+        pairs
+            .map(|s| f64::from(u16::from_le_bytes([s[0], s[1]])) / 4.0)
+            .collect()
+    } else {
+        output.stdout.iter().map(|&s| f64::from(s)).collect()
+    };
+    let (sub_x, sub_y) = match &format[..7] {
+        "yuv420p" => (2, 2),
+        "yuv422p" => (2, 1),
+        _ => (1, 1),
+    };
+    let luma = samples.len() * sub_x * sub_y / (sub_x * sub_y + 2);
+    let chroma = luma / (sub_x * sub_y);
+    let color = |i: usize| {
+        let at = luma + i / width / sub_y * (width / sub_x) + i % width / sub_x;
+        let y = (samples[i] - 16.0) * 255.0 / 219.0;
+        let cb = (samples[at] - 128.0) * 255.0 / 224.0;
+        let cr = (samples[at + chroma] - 128.0) * 255.0 / 224.0;
+        [
+            y + 1.5748 * cr,
+            y - 0.187324 * cb - 0.468124 * cr,
+            y + 1.8556 * cb,
+        ]
+    };
+    // The cast keeps the value in 0..=255.
+    (0..luma).flat_map(color).map(|v| v.round() as u8).collect()
+}
+
 #[test]
-fn colors_are_those_of_ffmpeg() {
-    for name in [
-        "h264_prog.264",
-        "h264_cropped_all_sides.264",
-        "h264_422_10bit.264",
-        "h264_444.264",
-        "hevc_10bit.mkv",
+fn colors_follow_the_formula() {
+    for (name, format) in [
+        ("h264_prog.264", "yuv420p"),
+        ("h264_cropped_all_sides.264", "yuv420p"),
+        ("h264_422_10bit.264", "yuv422p10le"),
+        ("h264_444.264", "yuv444p"),
+        ("hevc_10bit.mkv", "yuv420p10le"),
     ] {
-        let filter = "scale=in_color_matrix=bt709:out_range=full:\
-                      flags=neighbor+accurate_rnd+full_chroma_int+full_chroma_inp,\
-                      format=gbrp,format=rgb24";
-        let output = Command::new("ffmpeg")
-            // Without the flag, FFmpeg can round the left crop down (x86).
-            .args(["-v", "error", "-flags", "unaligned", "-i", &fixture(name)])
-            .args(["-vf", filter])
-            .args(["-frames:v", "1", "-f", "rawvideo", "-"])
-            .output()
-            .expect("ffmpeg available");
-        let ours = image(name, "disp:0", &[]).rgb;
-        assert_eq!(ours.len(), output.stdout.len(), "{name}");
-        let difference = ours.iter().zip(&output.stdout);
+        let ours = image(name, "disp:0", &[]);
+        let expected = expected_colors(name, ours.width, format);
+        assert_eq!(ours.rgb.len(), expected.len(), "{name}");
+        let difference = ours.rgb.iter().zip(&expected);
         let difference = difference.map(|(a, b)| a.abs_diff(*b)).max();
         assert!(difference <= Some(1), "{name}: {difference:?}");
     }
