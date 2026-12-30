@@ -13,7 +13,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use streamlens_media::{AccessUnit, Demuxer, Source};
-use streamlens_syntax::analyzer::{NalSummary, StreamProps};
+use streamlens_syntax::analyzer::{HeldPicture, NalSummary, StreamProps};
 use streamlens_syntax::diag::{Diagnostic, Diagnostics, Severity};
 use streamlens_syntax::h264::H264Analyzer;
 use streamlens_syntax::h265::H265Analyzer;
@@ -334,8 +334,9 @@ struct Builder {
     pending: Vec<Pending>,
     read: ReadBytes,
     period: u32,
-    /// The highest POCs of the period, ascending; see [`Builder::lost_restart`].
-    highest: Vec<i32>,
+    /// The highest POCs of the period, ascending, with their timestamps; see
+    /// [`Builder::lost_restart`].
+    highest: Vec<(i32, Option<i64>)>,
     /// Insertions repeat the same parameter sets; share the bytes.
     last_block: Option<Arc<[u8]>>,
     stats: StatsAcc,
@@ -380,12 +381,12 @@ impl Builder {
         summary: AuSummary,
         insertion: Option<(usize, Vec<u8>)>,
     ) {
-        if summary.restarts_poc && frame.decode_index != 0 || self.lost_restart(frame.poc) {
+        if summary.restarts_poc && frame.decode_index != 0 || self.lost_restart(&frame, &summary) {
             self.period += 1;
             self.highest.clear();
         }
-        let at = self.highest.partition_point(|&poc| poc <= frame.poc);
-        self.highest.insert(at, frame.poc);
+        let at = self.highest.partition_point(|h| h.0 <= frame.poc);
+        self.highest.insert(at, (frame.poc, frame.pts));
         if self.highest.len() > MAX_REORDER + 1 {
             self.highest.remove(0);
         }
@@ -406,10 +407,15 @@ impl Builder {
         self.pending.push((frame, summary, self.period));
     }
 
-    /// More pictures come before this one, and are shown after it, than a
-    /// stream may have: the keyframe that restarted the POC is missing.
-    fn lost_restart(&self, poc: i32) -> bool {
-        self.highest.len() > MAX_REORDER && self.highest[0] > poc
+    /// The keyframe that restarted the POC is missing. Either more pictures
+    /// come before this one, and are shown after it, than a stream may have.
+    /// Or references are missing and the timestamps contradict the POC.
+    fn lost_restart(&self, frame: &FrameRecord, summary: &AuSummary) -> bool {
+        let mut after = self.highest.iter().filter(|h| h.0 > frame.poc);
+        let is_missing = |held: &HeldPicture| matches!(held, HeldPicture::Missing { .. });
+        after.clone().count() > MAX_REORDER
+            || summary.held.iter().any(is_missing)
+                && after.any(|(_, pts)| pts.is_some() && *pts < frame.pts)
     }
 
     /// Adds an access unit to the last frame, which is still pending (see

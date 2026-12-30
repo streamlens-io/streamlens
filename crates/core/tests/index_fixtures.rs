@@ -589,15 +589,19 @@ fn h264_frames_have_the_poc_of_their_first_field() {
 #[test]
 fn a_lost_keyframe_does_not_mix_the_frames_around_it() {
     const PACKET: usize = 188;
-    let mut data = std::fs::read(fixture("h264.ts")).unwrap();
-    data.drain(200 * PACKET..260 * PACKET);
-    let path = std::env::temp_dir().join(format!("streamlens-lost-{}.ts", std::process::id()));
-    std::fs::write(&path, data).unwrap();
-    let (cut, _) = Indexer.index(&path, |_| {}).unwrap();
-    std::fs::remove_file(&path).ok();
+    // With the second one, too few pictures are out of order to be sure
+    // without the timestamps.
+    for (packets, count, keys) in [(200..260, 70, 2), (200..300, 66, 2)] {
+        let mut data = std::fs::read(fixture("h264.ts")).unwrap();
+        data.drain(packets.start * PACKET..packets.end * PACKET);
+        let path = std::env::temp_dir().join(format!("streamlens-lost-{}.ts", std::process::id()));
+        std::fs::write(&path, data).unwrap();
+        let (cut, _) = Indexer.index(&path, |_| {}).unwrap();
+        std::fs::remove_file(&path).ok();
 
-    let keyframes = cut.frames.iter().filter(|f| f.is_keyframe).count();
-    assert_eq!((cut.frames.len(), keyframes), (70, 2));
-    let times: Vec<_> = cut.shown().map(|f| f.pts.unwrap()).collect();
-    assert!(times.is_sorted(), "{times:?}");
+        let keyframes = cut.frames.iter().filter(|f| f.is_keyframe).count();
+        assert_eq!((cut.frames.len(), keyframes), (count, keys));
+        let times: Vec<_> = cut.shown().map(|f| f.pts.unwrap()).collect();
+        assert!(times.is_sorted(), "{packets:?}: {times:?}");
+    }
 }

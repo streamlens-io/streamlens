@@ -64,7 +64,7 @@ pub trait HasStats {
     fn mean(&self, value: impl Fn(&BlockStats) -> f64) -> Option<f64> {
         let stats = self.stats();
         let sum: f64 = stats.iter().map(|s| value(s)).sum();
-        (!stats.is_empty()).then(|| sum / stats.len() as f64)
+        (!stats.is_empty()).then_some(sum / stats.len() as f64)
     }
 
     fn percent(&self, mode: PredMode) -> Cell {
