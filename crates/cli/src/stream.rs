@@ -81,11 +81,7 @@ impl Stream {
 
     /// When the last picture ends, in ns from the start.
     pub fn end(&self) -> Option<i64> {
-        let ends = self.index.shown().filter_map(|f| {
-            let end = f.pts? + f.duration.unwrap_or(0);
-            Some(end - self.origin?)
-        });
-        ends.max()
+        goto::end(&self.index)
     }
 
     /// Time in ns between this picture and the one shown before it.

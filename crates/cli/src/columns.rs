@@ -4,7 +4,7 @@
 use streamlens_core::BlockStats;
 use streamlens_types::PredMode;
 
-use crate::output::{usage, Cell, Failure, Order, Table};
+use crate::output::{sort_key, usage, Cell, Failure, Table};
 
 pub struct Column<R> {
     pub name: &'static str,
@@ -17,20 +17,42 @@ pub struct Column<R> {
 }
 
 impl<R> Column<R> {
+    pub fn new(
+        name: &'static str,
+        unit: &'static str,
+        about: &'static str,
+        value: fn(&R) -> Cell,
+    ) -> Self {
+        Self {
+            name,
+            unit,
+            about,
+            decodes: false,
+            value,
+        }
+    }
+
+    pub fn decoded(self) -> Self {
+        Self {
+            decodes: true,
+            ..self
+        }
+    }
+
     /// Unknown values are last in both directions.
     pub fn sort(&self, rows: &mut [R], is_reversed: bool) {
-        rows.sort_by_cached_key(|row| Order::of(&(self.value)(row), is_reversed));
+        rows.sort_by_cached_key(|row| sort_key(&(self.value)(row), is_reversed));
     }
 }
 
-/// The main table of a command: `rows` are the first ones of `total`.
-pub fn table<R>(columns: &[&Column<R>], rows: &[R], total: usize) -> Table {
+/// The main table of a command.
+pub fn table<R>(columns: &[&Column<R>], rows: &[R], remaining: usize) -> Table {
     let cells = |row: &R| columns.iter().map(|c| (c.value)(row)).collect();
     Table {
         name: "rows",
         columns: columns.iter().map(|c| (c.name, c.unit)).collect(),
         rows: rows.iter().map(cells).collect(),
-        remaining: total - rows.len(),
+        remaining,
     }
 }
 
@@ -52,13 +74,7 @@ pub trait HasStats {
 
 /// The columns that need the decoder; frames and groups of frames share them.
 pub fn block_columns<R: HasStats>() -> Vec<Column<R>> {
-    let column = |name, unit, about, value| Column {
-        name,
-        unit,
-        about,
-        decodes: true,
-        value,
-    };
+    let column = |name, unit, about, value| Column::new(name, unit, about, value).decoded();
     vec![
         column(
             "qp_mean",

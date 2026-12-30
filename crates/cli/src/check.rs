@@ -4,9 +4,9 @@ use std::collections::BTreeSet;
 
 use clap::Args;
 use serde_json::json;
-use streamlens_core::{Problems, Severity};
+use streamlens_core::{ProblemGroup, Problems, Severity};
 
-use crate::output::{Cell, Failure, Report, Table};
+use crate::output::{limit, Cell, Failure, Report, Table};
 use crate::select::{parse_selection, Selection};
 use crate::stream::{severity_name, Stream};
 
@@ -27,9 +27,6 @@ pub struct CheckArgs {
     #[arg(long, default_value_t = 50)]
     limit: usize,
 }
-
-/// Frames named in a row. The count says how many there are.
-const NAMED: usize = 8;
 
 /// The report, and whether the stream has problems.
 pub fn run(args: CheckArgs) -> Result<(Report, bool), Failure> {
@@ -76,33 +73,30 @@ pub fn run(args: CheckArgs) -> Result<(Report, bool), Failure> {
             }),
         ),
     ];
-    let limit = if args.limit == 0 {
-        groups.len()
-    } else {
-        args.limit
-    };
-    let rows = groups.iter().take(limit).map(|(_, group)| {
-        let first = group.frames.iter().next().copied();
-        let named = group.frames.iter().take(NAMED).map(|&i| i.into());
+    let row = |(_, group): &(usize, &ProblemGroup)| {
+        let first = group.frames.first().copied();
+        let frames = group.frames.iter().map(|&i| i.into());
         vec![
             Cell::text(severity_name(group.severity)),
             Cell::Int(group.count.into()),
-            Cell::List(named.collect()),
             Cell::seconds(first.and_then(|f| stream.time(f))),
             Cell::text(&group.message),
+            Cell::List(frames.collect()),
         ]
-    });
+    };
+    let mut rows: Vec<_> = groups.iter().map(row).collect();
+    let remaining = limit(&mut rows, args.limit);
     let table = Table {
         name: "rows",
         columns: vec![
             ("severity", ""),
             ("count", ""),
-            ("first_frames", ""),
             ("time", "s"),
             ("message", ""),
+            ("frames", ""),
         ],
-        rows: rows.collect(),
-        remaining: groups.len().saturating_sub(limit),
+        rows,
+        remaining,
     };
     let times = if has_times {
         "timestamps"

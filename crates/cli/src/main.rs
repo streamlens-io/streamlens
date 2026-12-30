@@ -48,16 +48,16 @@ enum Command {
     Info(info::InfoArgs),
     /// What is wrong with it: damage, lost pictures, bad timestamps
     Check(check::CheckArgs),
+    /// The frames of the stream, or groups of them: size, QP, time and more
+    Frames(frames::FramesArgs),
     /// Everything about one frame: sizes, QP, blocks, references, problems
     Frame(frame::FrameArgs),
-    /// The syntax of its headers, field by field: SPS, PPS, SEI, slices
+    /// The headers of one frame, field by field: SPS, PPS, SEI, slices
     Headers(headers::HeadersArgs),
-    /// Its blocks: a list, a map of the QP, or all about one of them
+    /// The blocks of one frame: a list, a map of the QP, or all about one
     Blocks(blocks::BlocksArgs),
-    /// Its picture as a PNG file, with the QP, the motion and more drawn on it
+    /// The picture of one frame as a PNG file; can show QP, motion and more
     Image(image::ImageArgs),
-    /// Its frames, or groups of them: size, QP, time and more
-    Frames(frames::FramesArgs),
 }
 
 fn run(cli: Cli) -> Result<ExitCode, Failure> {
@@ -93,7 +93,7 @@ fn explain(error: clap::Error, mut command: clap::Command) -> ! {
         std::process::exit(0);
     }
     let message = error.to_string();
-    eprint!("{}\n\n{help}", message.lines().next().unwrap_or_default());
+    eprintln!("{help}\n{}", message.lines().next().unwrap_or_default());
     std::process::exit(2);
 }
 
@@ -120,7 +120,6 @@ fn main() -> ExitCode {
 
     let (code, message) = match run(cli) {
         Ok(code) => return code,
-        Err(Failure::Closed) => return ExitCode::SUCCESS,
         Err(Failure::Usage(message)) => (2, message),
         Err(Failure::Read(message)) => (3, message),
     };

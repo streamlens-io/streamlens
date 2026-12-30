@@ -3,7 +3,7 @@
 use clap::Args;
 use streamlens_core::{FieldNode, FieldValue};
 
-use crate::output::{usage, Cell, Failure, Report, Table};
+use crate::output::{limit, usage, Cell, Failure, Report, Table};
 use crate::select::{parse_point, Point};
 use crate::stream::Stream;
 
@@ -78,8 +78,12 @@ pub fn run(args: HeadersArgs) -> Result<Report, Failure> {
         let mut names: Vec<_> = au.nals.iter().map(|nal| nal.name).collect();
         names.dedup();
         let names = names.join(", ");
+        let keyframe = match stream.gop(number) {
+            0 => String::new(),
+            gop => format!(". The keyframe before it is key:{gop}"),
+        };
         return Err(usage(format!(
-            "frame {number} has no NAL unit \"{name}\". It has: {names}"
+            "frame {number} has no NAL unit \"{name}\". It has: {names}{keyframe}"
         )));
     }
 
@@ -122,10 +126,7 @@ pub fn run(args: HeadersArgs) -> Result<Report, Failure> {
         )));
     }
 
-    let total = fields.len();
-    if args.limit > 0 {
-        fields.truncate(args.limit);
-    }
+    let remaining = limit(&mut fields, args.limit);
     report.tables = vec![
         nals,
         Table {
@@ -137,7 +138,7 @@ pub fn run(args: HeadersArgs) -> Result<Report, Failure> {
                 ("field", ""),
                 ("value", ""),
             ],
-            remaining: total - fields.len(),
+            remaining,
             rows: fields,
         },
     ];

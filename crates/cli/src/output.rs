@@ -1,6 +1,7 @@
 //! Writes results as text for people or as JSON for programs. Both use the
 //! same names.
 
+use std::cmp::Reverse;
 use std::io::{self, IsTerminal, Write};
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,7 @@ pub enum Cell {
     Flag(bool),
     /// Lowest and highest value.
     Range(i64, i64),
+    /// The text has only the first ones.
     List(Vec<i64>),
     Names(Vec<String>),
     /// Hexadecimal; the text has only the first ones.
@@ -66,6 +68,7 @@ impl Cell {
             Cell::Flag(v) => if *v { "yes" } else { "no" }.into(),
             Cell::Range(low, high) => format!("{low}..{high}"),
             Cell::List(v) if v.is_empty() => "-".into(),
+            Cell::List(v) if v.len() > 16 => format!("{},…", join(&v[..16], ",")),
             Cell::List(v) => join(v, ","),
             Cell::Names(v) if v.is_empty() => "-".into(),
             Cell::Names(v) => v.join(", "),
@@ -105,52 +108,37 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The place of a value in a sorted list: the highest number first, or the
-/// lowest one when reversed. Texts go from A to Z. Unknown values are last.
-#[derive(Debug, PartialEq)]
-pub struct Order {
-    number: Option<f64>,
-    text: Option<String>,
-}
-
-impl Order {
-    /// A range counts by its highest value, a list by its length.
-    pub fn of(cell: &Cell, is_reversed: bool) -> Self {
-        let number = match cell {
-            Cell::Unknown | Cell::Text(_) | Cell::Names(_) => None,
-            Cell::Bytes(_) | Cell::Line(..) => None,
-            Cell::Int(v) | Cell::Range(_, v) => Some(*v as f64),
-            Cell::Number(v, _) => Some(*v),
-            Cell::Flag(v) => Some(*v as u8 as f64),
-            Cell::List(v) => Some(v.len() as f64),
-        };
-        let text = match cell {
-            Cell::Text(v) => Some(v.clone()),
-            _ => None,
-        };
-        let sign = if is_reversed { 1.0 } else { -1.0 };
-        Self {
-            number: number.map(|n| n * sign),
-            text,
-        }
+/// The place of a value in a sorted list: the highest number first and texts
+/// from A to Z, or the other way round when reversed. Unknown values are last.
+/// A range counts by its highest value, a list by its length.
+pub fn sort_key(cell: &Cell, is_reversed: bool) -> impl Ord {
+    let number = match cell {
+        Cell::Int(v) | Cell::Range(_, v) => Some(*v as f64),
+        Cell::Number(v, _) => Some(*v),
+        Cell::Flag(v) => Some(*v as u8 as f64),
+        Cell::List(v) => Some(v.len() as f64),
+        _ => None,
+    };
+    let text = match cell {
+        Cell::Text(v) => Some(v.clone()),
+        _ => None,
+    };
+    let is_unknown = number.is_none() && text.is_none();
+    let number = (number.unwrap_or(0.0) * 1e6) as i64;
+    match is_reversed {
+        false => (is_unknown, -number, text, Reverse(None)),
+        true => (is_unknown, number, None, Reverse(text)),
     }
 }
 
-impl Eq for Order {}
-
-impl PartialOrd for Order {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
+/// Shortens `rows` for `--limit`, where 0 is no limit. Returns how many rows
+/// it left out.
+pub fn limit<T>(rows: &mut Vec<T>, limit: usize) -> usize {
+    let total = rows.len();
+    if limit > 0 {
+        rows.truncate(limit);
     }
-}
-
-impl Ord for Order {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        let number = |o: &Self| o.number.unwrap_or(f64::INFINITY);
-        let text = |o: &Self| (o.text.is_none(), o.text.clone());
-        let numbers = number(self).total_cmp(&number(other));
-        numbers.then_with(|| text(self).cmp(&text(other)))
-    }
+    total - rows.len()
 }
 
 /// Why the program stops early. The exit code depends on it.
@@ -160,22 +148,11 @@ pub enum Failure {
     Usage(String),
     /// The file, or the requested frame, cannot be read.
     Read(String),
-    /// Nobody reads the output any more, as in `… | head`.
-    Closed,
 }
 
 impl From<streamlens_core::Error> for Failure {
     fn from(e: streamlens_core::Error) -> Self {
         Failure::Read(e.to_string())
-    }
-}
-
-impl From<io::Error> for Failure {
-    fn from(e: io::Error) -> Self {
-        match e.kind() {
-            io::ErrorKind::BrokenPipe => Failure::Closed,
-            _ => Failure::Read(e.to_string()),
-        }
     }
 }
 
@@ -279,11 +256,16 @@ impl Report {
 
     pub fn print(&self, as_json: bool) -> Result<(), Failure> {
         let mut out = io::BufWriter::new(io::stdout().lock());
-        match as_json {
-            true => self.write_json(&mut out)?,
-            false => self.write_text(&mut out)?,
+        let written = match as_json {
+            true => self.write_json(&mut out),
+            false => self.write_text(&mut out),
+        };
+        match written.and_then(|()| out.flush()) {
+            // Nobody reads the output any more, as in `… | head`.
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+            Err(e) => Err(Failure::Read(e.to_string())),
+            Ok(()) => Ok(()),
         }
-        Ok(out.flush()?)
     }
 
     fn write_text(&self, out: &mut impl Write) -> io::Result<()> {

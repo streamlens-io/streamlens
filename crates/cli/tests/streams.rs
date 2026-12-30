@@ -74,6 +74,15 @@ fn a_sort_by_a_decoded_value_decodes_every_frame() {
     assert_eq!(column(&top, "skip"), skip[..4]);
     let low = json(&[&args[..], &["1", "--sort", "skip", "--reverse"]].concat());
     assert_eq!(column(&low, "skip"), skip[74..]);
+    // Texts have two directions, too.
+    let first = |args: &[&str]| {
+        let args = [&["frames", &file, "--limit", "1", "--sort", "type"], args].concat();
+        column(&json(&args), "type")
+    };
+    assert_eq!(
+        (first(&[]), first(&["--reverse"])),
+        (vec!["B".into()], vec!["P".into()])
+    );
 }
 
 #[test]
@@ -131,7 +140,7 @@ fn check_finds_damage_that_only_the_decoder_sees() {
     let file = broken.path();
     let check = json(&["check", file]);
     assert_eq!(check["errors"], 1);
-    assert_eq!(column(&check, "first_frames"), [json!([40])]);
+    assert_eq!(column(&check, "frames"), [json!([40])]);
     assert_eq!(text(&["check", file]).0, 1);
     // The headers are good, and so are the other frames.
     let fast = json(&["check", file, "--fast"]);
@@ -142,9 +151,13 @@ fn check_finds_damage_that_only_the_decoder_sees() {
     assert_eq!(text(&["check", file, "--fast"]).0, 0);
     assert_eq!(text(&["check", file, "..39"]).0, 0);
     assert_eq!(text(&["check", file, "40"]).0, 1);
-    let frames = json(&["frames", file, "39..40", "--show", "problem,qp_mean"]);
-    assert_eq!(column(&frames, "problem")[0], Value::Null);
-    assert!(column(&frames, "problem")[1].is_string());
+    let frames = json(&["frames", file, "--sort", "damaged", "--limit", "2"]);
+    assert_eq!(column(&frames, "frame"), [40, 0]);
+    let frames = json(&["frames", file, "39..40", "--show", "problem,damaged"]);
+    assert_eq!(column(&frames, "problem"), [Value::Null, Value::Null]);
+    assert_eq!(column(&frames, "damaged"), [false, true]);
+    let gops = json(&["frames", file, "--by", "gop", "--show", "damaged"]);
+    assert_eq!(column(&gops, "damaged"), [0, 1, 0]);
 }
 
 #[test]
@@ -184,14 +197,21 @@ fn failures_have_their_own_exit_code_and_leave_stdout_empty() {
 #[test]
 fn a_reader_that_stops_early_is_no_error() {
     use std::process::{Command, Stdio};
-    let mut child = Command::new(env!("CARGO_BIN_EXE_streamlens-cli"))
-        .args(["frames", &fixture("h264_prog.mp4"), "--limit", "0"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    drop(child.stdout.take());
-    let output = child.wait_with_output().unwrap();
-    assert_eq!(output.status.code(), Some(0));
-    assert!(output.stderr.is_empty());
+    let broken = Broken::frame_40();
+    // The exit code still tells what `check` found.
+    for (code, args) in [
+        (0, ["frames", broken.path()]),
+        (1, ["check", broken.path()]),
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_streamlens-cli"))
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(child.stdout.take());
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(code), "{args:?}");
+        assert!(output.stderr.is_empty());
+    }
 }

@@ -9,7 +9,7 @@ use streamlens_types::{
 };
 
 use crate::columns::{find, help as columns_help, table, Column};
-use crate::output::{usage, Cell, Failure, Report, Table};
+use crate::output::{limit, usage, Cell, Failure, Report, Table};
 use crate::select::{parse_point, Point};
 use crate::stream::Stream;
 
@@ -73,13 +73,7 @@ fn mode_name(mode: PredMode) -> &'static str {
 }
 
 fn columns() -> Vec<Column<CodingUnit>> {
-    let column = |name, unit, about, value| Column {
-        name,
-        unit,
-        about,
-        decodes: false,
-        value,
-    };
+    let column = Column::new;
     vec![
         column("x", "pixels", "left edge", |cu: &CodingUnit| {
             Cell::Int(cu.rect.x.into())
@@ -114,7 +108,8 @@ Values of --at (the list explains the others):
   deblock_*       boundary strength of the edges at the pixel, 0 to 4
   sao_*           sample adaptive offset (H.265)
   intra_*         number of the intra prediction mode in the standard
-  l0_*, l1_*      motion vector and reference picture of each list
+  l0_*, l1_*      motion vector and reference picture of each list: its place
+                  in the list (idx, only H.264) or its POC (only H.265)
   coded_*         coded block flag. H.264 has one for each 8x8 luma block and
                   one for the chroma of the macroblock
   coefficients    after dequantization, without the last rows and columns that
@@ -160,12 +155,9 @@ pub fn run(args: BlocksArgs) -> Result<Report, Failure> {
         if let Some(column) = sort {
             column.sort(&mut rows, args.reverse);
         }
-        let total = rows.len();
-        if args.limit > 0 {
-            rows.truncate(args.limit);
-        }
+        let remaining = limit(&mut rows, args.limit);
         let columns: Vec<_> = columns.iter().collect();
-        report.tables = vec![table(&columns, &rows, total)];
+        report.tables = vec![table(&columns, &rows, remaining)];
     }
     Ok(report)
 }

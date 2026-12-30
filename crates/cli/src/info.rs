@@ -93,6 +93,8 @@ pub fn run(args: InfoArgs) -> Result<Report, Failure> {
         ("errors", "", problems(Severity::Error)),
         ("warnings", "", problems(Severity::Warning)),
     ];
-    report.summary = Some("\nerrors and warnings: from the headers and timestamps only. `check` decodes the pictures, too.".into());
+    let note = "errors and warnings are from the headers and the timestamps. `check` decodes the pictures, too.";
+    report.extra = vec![("note", note.into())];
+    report.summary = Some(format!("\n{note}"));
     Ok(report)
 }

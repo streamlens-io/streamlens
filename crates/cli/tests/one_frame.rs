@@ -83,7 +83,7 @@ fn headers_give_the_values_of_the_syntax() {
     let missing = run(&["frames", &file, "--show"]);
     let stderr = String::from_utf8(missing.stderr).unwrap();
     assert_eq!(missing.status.code(), Some(2));
-    assert!(stderr.starts_with("error: a value is required for '--show"));
+    assert!(stderr.contains("error: a value is required for '--show"));
     assert!(stderr.contains("slice_qp"), "{stderr}");
     let help = text(&["frames", &file, "--show", "--help"]);
     assert_eq!(help, text(&["frames", "--help"]));

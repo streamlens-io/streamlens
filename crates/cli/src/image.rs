@@ -24,7 +24,7 @@ pub struct ImageArgs {
     #[arg(value_parser = parse_point)]
     frame: Point,
     /// PNG file to write
-    #[arg(short, long, value_name = "PNG")]
+    #[arg(short, long, value_name = "PNG", value_parser = parse_output)]
     output: PathBuf,
     /// What to draw over the picture, separated by commas (see the list below)
     #[arg(long, value_name = "OVERLAYS", value_delimiter = ',', value_parser = parse_overlay)]
@@ -77,6 +77,14 @@ fn parse_overlay(text: &str) -> Result<Overlay, String> {
         let names = OVERLAYS.map(|(name, _)| name).join(", ");
         format!("the overlays are: {names}")
     })
+}
+
+/// Another ending is a mistake, such as the video itself.
+fn parse_output(text: &str) -> Result<PathBuf, String> {
+    match text.to_lowercase().ends_with(".png") {
+        true => Ok(text.into()),
+        false => Err("the name must end in .png".into()),
+    }
 }
 
 fn parse_crop(text: &str) -> Result<Rect, String> {

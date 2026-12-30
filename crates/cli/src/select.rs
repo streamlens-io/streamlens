@@ -13,7 +13,8 @@ Frames:
   1:23.5  90s  the picture on the screen at this time from the start
   100..120     from one to the other, both included; each end is one of the
                above. 100.. goes to the end, ..20 starts at the first frame.
-               A range of times or disp: goes by the order of display.";
+               disp:3..5 is the same as disp:3..disp:5. A range of times or
+               disp: goes by the order of display.";
 
 /// For the commands that work on one frame.
 pub const ONE_HELP: &str = "\
@@ -75,7 +76,12 @@ pub fn parse_selection(text: &str) -> Result<Selection, String> {
         "" => Ok(None),
         text => parse_point(text).map(Some),
     };
-    Ok(Selection::Range(end(from)?, end(to)?))
+    let (from, to) = (end(from)?, end(to)?);
+    let to = match (from, to) {
+        (Some(Point::Display(_)), Some(Point::Decode(n))) => Some(Point::Display(n)),
+        _ => to,
+    };
+    Ok(Selection::Range(from, to))
 }
 
 impl Point {
@@ -110,12 +116,8 @@ impl Point {
         let count = index.frames.len() as u32;
         match self {
             Point::Decode(n) | Point::Display(n) => n >= count,
-            Point::Key(_) => false,
-            Point::Time(t) => {
-                let last = index.shown().filter_map(|f| f.pts).max();
-                let end = goto::origin(index).zip(last).map(|(o, last)| last - o);
-                end.is_some_and(|end| t > end)
-            }
+            Point::Key(n) => n as usize > index.frames.iter().filter(|f| f.is_keyframe).count(),
+            Point::Time(t) => goto::end(index).is_some_and(|end| t >= end),
         }
     }
 
@@ -133,6 +135,8 @@ impl Selection {
             Selection::One(point) => return Ok(vec![point.find(index)?]),
             Selection::Range(from, to) => (from, to),
         };
+        // Trimmed frames have no time.
+        let by_time = [from, to].iter().any(|p| matches!(p, Some(Point::Time(_))));
         // The end of a range can be past the end of the stream.
         let to = to.filter(|to| !to.is_past_the_end(index));
         let last = index.frames.len() as u32 - 1;
@@ -152,8 +156,6 @@ impl Selection {
         if from > to {
             return Err(usage("the range ends before it starts"));
         }
-        // Trimmed frames have no time.
-        let by_time = given.clone().any(|p| matches!(p, Point::Time(_)));
         let frames = index.frames.iter().filter(|f| !(by_time && f.is_trimmed));
         let frames = frames.map(|f| f.decode_index);
         Ok(frames
@@ -200,9 +202,11 @@ mod tests {
         assert_eq!(find("70..500").unwrap(), [70, 71, 72, 73, 74]);
         assert_eq!(find("key:2").unwrap(), [25]);
         assert_eq!(find("key:2..").unwrap().len(), 50);
+        assert_eq!(find("key:2..key:9").unwrap().len(), 50);
+        assert_eq!(find("2.98s").unwrap(), [73]);
 
         // 1 s to 1.2 s are six pictures, whatever their decode order is.
-        for text in ["1s..1.2s", "disp:25..disp:30"] {
+        for text in ["1s..1.2s", "disp:25..disp:30", "disp:25..30"] {
             let frames = find(text).unwrap();
             let mut shown: Vec<_> = frames
                 .iter()

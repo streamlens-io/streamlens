@@ -7,7 +7,7 @@ use streamlens_core::{BlockStats, Severity};
 use streamlens_types::{FrameRecord, FrameType};
 
 use crate::columns::{block_columns, choose, find, help, table, Column, HasStats};
-use crate::output::{usage, Cell, Failure, Report};
+use crate::output::{limit, usage, Cell, Failure, Report};
 use crate::select::{parse_selection, Selection};
 use crate::stream::Stream;
 
@@ -72,7 +72,7 @@ pub struct Frame<'a> {
     pub record: &'a FrameRecord,
     /// The block statistics, once the frame is decoded.
     pub stats: Option<BlockStats>,
-    /// Problem that the decoder found.
+    /// Problem that the decoder found, once the frame is decoded.
     problem: Option<(Severity, String)>,
 }
 
@@ -96,6 +96,12 @@ impl<'a> Frame<'a> {
         self.record.decode_index
     }
 
+    /// Errors and warnings of the index.
+    fn serious_problems(&self) -> i64 {
+        let problems = self.stream.problems(self.index()).iter();
+        problems.filter(|p| p.0 > Severity::Info).count() as i64
+    }
+
     /// Every problem, the worst one first.
     pub fn problems(&self) -> Vec<&(Severity, String)> {
         let from_index = self.stream.problems(self.index()).iter();
@@ -105,17 +111,13 @@ impl<'a> Frame<'a> {
     }
 }
 
+const PROBLEMS: &str = "errors and warnings in the headers and the timestamps";
+
 const FRAME_ALWAYS: &[&str] = &["frame", "type"];
 const FRAME_DEFAULT: &str = "disp,key,time,step,size,slice_qp,problem";
 
 pub fn frame_columns<'a>() -> Vec<Column<Frame<'a>>> {
-    let column = |name, unit, about, value| Column {
-        name,
-        unit,
-        about,
-        decodes: false,
-        value,
-    };
+    let column = Column::new;
     let mut columns = vec![
         column("frame", "", "number in decode order", |f: &Frame<'a>| {
             Cell::Int(f.index().into())
@@ -177,14 +179,23 @@ pub fn frame_columns<'a>() -> Vec<Column<Frame<'a>>> {
         column("refs_l1", "", "frames in reference list 1", |f| {
             frame_list(&f.record.ref_frames[1])
         }),
-        column("problems", "", "number of errors and warnings", |f| {
-            let problems = f.problems();
-            let serious = problems.iter().filter(|p| p.0 > Severity::Info);
-            Cell::Int(serious.count() as i64)
+        column("problems", "", PROBLEMS, |f| {
+            Cell::Int(f.serious_problems())
         }),
-        column("problem", "", "the worst problem", |f| {
-            Cell::text(f.problems().first().map_or("", |p| &p.1))
-        }),
+        column(
+            "problem",
+            "",
+            "the worst problem in the headers or the timestamps",
+            |f| {
+                let problems = f.stream.problems(f.index());
+                Cell::text(problems.first().map_or("", |p| &p.1))
+            },
+        ),
+        column("damaged", "", "the decoder found an error", |f| {
+            let severity = f.problem.as_ref().map(|p| p.0);
+            Cell::Flag(severity == Some(Severity::Error))
+        })
+        .decoded(),
     ];
     columns.extend(block_columns());
     columns
@@ -228,13 +239,7 @@ impl Group<'_> {
 const GROUP_DEFAULT: &str = "frames,time,duration,size,bitrate,i,p,b,slice_qp,problems";
 
 fn group_columns<'a>(by: By) -> Vec<Column<Group<'a>>> {
-    let column = |name, unit, about, value| Column {
-        name,
-        unit,
-        about,
-        decodes: false,
-        value,
-    };
+    let column = Column::new;
     let number = |g: &Group<'a>| Cell::Int(g.number);
     let mut columns = vec![
         match by {
@@ -264,7 +269,9 @@ fn group_columns<'a>(by: By) -> Vec<Column<Group<'a>>> {
         }),
         column("bitrate", "kbit/s", "size per time", |g| {
             // bits / ns * 1e6 = kbit/s
-            let rate = |d| (g.size() * 8) as f64 / d as f64 * 1e6;
+            let shown = g.frames.iter().filter(|f| !f.record.is_trimmed);
+            let size: u64 = shown.map(|f| f.record.size_bytes as u64).sum();
+            let rate = |d| (size * 8) as f64 / d as f64 * 1e6;
             Cell::number(g.duration().map(rate), 0)
         }),
         column("i", "", "number of I frames", |g| g.count(FrameType::I)),
@@ -274,11 +281,20 @@ fn group_columns<'a>(by: By) -> Vec<Column<Group<'a>>> {
             let sum: f64 = g.frames.iter().map(|f| f.record.slice_qp as f64).sum();
             Cell::Number(sum / g.frames.len() as f64, 1)
         }),
-        column("problems", "", "number of errors and warnings", |g| {
-            let problems = g.frames.iter().flat_map(|f| f.problems());
-            let serious = problems.filter(|p| p.0 > Severity::Info);
-            Cell::Int(serious.count() as i64)
+        column("problems", "", PROBLEMS, |g| {
+            Cell::Int(g.frames.iter().map(Frame::serious_problems).sum())
         }),
+        column(
+            "damaged",
+            "",
+            "number of frames with an error in the decoder",
+            |g| {
+                let problems = g.frames.iter().filter_map(|f| f.problem.as_ref());
+                let damaged = problems.filter(|p| p.0 == Severity::Error);
+                Cell::Int(damaged.count() as i64)
+            },
+        )
+        .decoded(),
     ];
     columns.extend(block_columns());
     columns
@@ -429,7 +445,6 @@ impl<'a, R> List<'a, R> {
         mut rows: Vec<R>,
         frames: fn(&mut R) -> &mut [Frame<'s>],
     ) -> Report {
-        let total = rows.len();
         let sort_decodes = self.sort.is_some_and(|c| c.decodes);
         if sort_decodes {
             decode(stream, rows.iter_mut().flat_map(frames).collect());
@@ -437,15 +452,13 @@ impl<'a, R> List<'a, R> {
         if let Some(column) = self.sort {
             column.sort(&mut rows, self.is_reversed);
         }
-        if self.limit > 0 {
-            rows.truncate(self.limit);
-        }
+        let remaining = limit(&mut rows, self.limit);
         if !sort_decodes && self.columns.iter().any(|c| c.decodes) {
             decode(stream, rows.iter_mut().flat_map(frames).collect());
         }
 
         let mut report = Report::new("frames");
-        report.tables = vec![table(&self.columns, &rows, total)];
+        report.tables = vec![table(&self.columns, &rows, remaining)];
         report
     }
 }

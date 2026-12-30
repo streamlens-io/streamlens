@@ -145,6 +145,8 @@ fn wrong_arguments_write_no_file() {
         assert_eq!(text(&args).0, 2, "{args:?}");
         assert!(!path.exists(), "{args:?}");
     }
+    let args = ["image", &file, "30", "-o", "video.mp4"];
+    assert_eq!(text(&args).0, 2);
     let args = ["image", &file, "30", "-o", "/no-such-folder/a.png"];
     assert_eq!(text(&args).0, 3);
 }
