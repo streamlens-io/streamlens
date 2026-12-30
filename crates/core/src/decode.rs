@@ -31,6 +31,8 @@ pub struct DecodedFrame {
     pub decode_index: u32,
     pub image: PlanarImage,
     pub analysis: Arc<FrameAnalysis>,
+    /// The data had errors: parts of the picture are missing or replaced.
+    pub is_damaged: bool,
 }
 
 impl DecodedFrame {
@@ -462,6 +464,7 @@ fn send_pictures(output: &mpsc::SyncSender<Output>, pictures: &mut Vec<Picture>)
                 decode_index: p.tag,
                 image: p.image,
                 analysis: Arc::new(p.analysis),
+                is_damaged: p.is_damaged,
             }))
             .is_ok()
     })

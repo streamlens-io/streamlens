@@ -138,6 +138,14 @@ impl StreamIndex {
         self.start_keyframe(decode_index).is_none()
     }
 
+    /// The frames that a player shows, in display order: without those that
+    /// the container trims.
+    pub fn shown(&self) -> impl DoubleEndedIterator<Item = &FrameRecord> + '_ {
+        let frames = self.display_to_decode.iter();
+        let frames = frames.map(|&d| &self.frames[d as usize]);
+        frames.filter(|f| !f.is_trimmed)
+    }
+
     /// Decode index shown at a display position.
     pub fn decode_for_display(&self, display_index: u32) -> Option<u32> {
         self.display_to_decode.get(display_index as usize).copied()

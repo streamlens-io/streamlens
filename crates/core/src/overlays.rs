@@ -1,12 +1,13 @@
-//! Builds overlay geometry (segments) from a frame's analysis data.
-//!
-//! Everything renders through one instanced pipeline; see `overlay.wgsl` for
-//! the segment encoding.
+//! Builds overlay geometry (segments) from a frame's analysis data. The app
+//! draws it on the GPU, the command line tool into an image.
 
-use iced::Color;
 use streamlens_types::{Codec, CodingUnit, FrameAnalysis, MotionVector, PredMode, Rect, Sao};
 
-/// GPU instance: one oriented quad. Layout must match `overlay.wgsl`.
+/// Red, green and blue, 0 to 1.
+pub type Rgb = [f32; 3];
+
+/// One oriented quad. The app gives it to the GPU as it is: the layout must
+/// match `overlay.wgsl`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct Segment {
@@ -14,7 +15,7 @@ pub struct Segment {
     pub seg: [f32; 4],
     /// thickness in image pixels
     pub width: f32,
-    /// 1 = stroke (shader scales width by 1/zoom so it stays ~1px on
+    /// 1 = stroke (the renderer scales width by 1/zoom so it stays ~1px on
     /// screen), 0 = fill (width is exact image-space coverage, e.g. a
     /// block-filling quad).
     pub stroke: f32,
@@ -84,11 +85,10 @@ impl Overlay {
     ];
 
     /// What the colors mean, for the overlays that need it.
-    pub fn legend(self, codec: Codec) -> &'static [(&'static str, Color)] {
+    pub fn legend(self, codec: Codec) -> &'static [(&'static str, Rgb)] {
         match (self, codec) {
             (Overlay::Deblocking, Codec::H264) => &STRENGTHS,
             (Overlay::Deblocking, Codec::H265) => &STRENGTHS[..2],
-            (Overlay::Sao, Codec::H264) => &[("no SAO in H.264", crate::theme::DIM)],
             (Overlay::Sao, Codec::H265) => &SAO_KINDS,
             _ => &[],
         }
@@ -123,8 +123,8 @@ impl OverlaySettings {
     }
 }
 
-/// One digit sprite instance rendered on the video. Layout must match
-/// `glyphs.wgsl`.
+/// One digit on the video. The app gives it to the GPU as it is: the layout
+/// must match `glyphs.wgsl`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct Glyph {
@@ -132,11 +132,29 @@ pub struct Glyph {
     pub pos: [f32; 2],
     /// Size in image pixels.
     pub size: [f32; 2],
-    /// Index into the digit atlas: 0-9 = digits, 10 = '-'.
+    /// Index into [`DIGIT_FONT`]: 0-9 = digits, 10 = '-'.
     pub glyph: f32,
     pub _pad: f32,
     pub color: [f32; 4],
 }
+
+/// 5x7 bitmap font strip for '0'-'9' and '-' (row bits, MSB = left).
+pub const DIGIT_FONT: [[u8; 7]; 11] = [
+    [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E], // 0
+    [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E], // 1
+    [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F], // 2
+    [0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E], // 3
+    [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02], // 4
+    [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E], // 5
+    [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E], // 6
+    [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08], // 7
+    [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E], // 8
+    [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C], // 9
+    [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00], // -
+];
+
+/// Zoom from which the digits are readable.
+pub const MIN_VALUE_ZOOM: f32 = 2.5;
 
 const CU_COLOR: [f32; 4] = [1.0, 1.0, 1.0, 0.9];
 const PU_COLOR: [f32; 4] = [0.4, 0.9, 1.0, 0.7];
@@ -148,21 +166,21 @@ const MV_L1_COLOR: [f32; 4] = [0.95, 0.25, 0.2, 1.0];
 const LOCK_COLOR: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 const VALUE_COLOR: [f32; 4] = [1.0, 0.95, 0.2, 1.0];
 
-const STRENGTHS: [(&str, Color); 4] = [
-    ("bS 1", Color::from_rgb(0.30, 0.65, 1.0)),
-    ("bS 2", Color::from_rgb(0.30, 0.95, 0.45)),
-    ("bS 3", Color::from_rgb(1.0, 0.85, 0.20)),
-    ("bS 4", Color::from_rgb(1.0, 0.30, 0.25)),
+const STRENGTHS: [(&str, Rgb); 4] = [
+    ("bS 1", [0.30, 0.65, 1.0]),
+    ("bS 2", [0.30, 0.95, 0.45]),
+    ("bS 3", [1.0, 0.85, 0.20]),
+    ("bS 4", [1.0, 0.30, 0.25]),
 ];
-const SAO_KINDS: [(&str, Color); 3] = [
-    ("SAO edge", Color::from_rgb(0.10, 0.80, 0.75)),
-    ("SAO band", Color::from_rgb(1.0, 0.60, 0.15)),
-    ("SAO chroma only", Color::from_rgb(0.75, 0.45, 1.0)),
+const SAO_KINDS: [(&str, Rgb); 3] = [
+    ("SAO edge", [0.10, 0.80, 0.75]),
+    ("SAO band", [1.0, 0.60, 0.15]),
+    ("SAO chroma only", [0.75, 0.45, 1.0]),
 ];
 
 /// Opacity of the fills.
 const OPACITY: f32 = 0.65;
-/// Stroke width baseline in image pixels; the shader scales it by 1/zoom so
+/// Stroke width baseline in image pixels; the renderer scales it by 1/zoom so
 /// strokes stay ~1px on screen. Segments are therefore zoom-independent and
 /// cacheable per frame.
 const STROKE: f32 = 1.0;
@@ -221,7 +239,7 @@ fn sao(analysis: &FrameAnalysis, out: &mut Vec<Segment>) {
 }
 
 /// What a CTU does, luma first: chroma counts when luma is off.
-fn sao_kind(sao: &[Sao; 3]) -> Option<(&'static str, Color)> {
+fn sao_kind(sao: &[Sao; 3]) -> Option<(&'static str, Rgb)> {
     match (sao[0], sao[1] != Sao::Off || sao[2] != Sao::Off) {
         (Sao::Edge { .. }, _) => Some(SAO_KINDS[0]),
         (Sao::Band { .. }, _) => Some(SAO_KINDS[1]),
@@ -243,8 +261,8 @@ fn deblocking(analysis: &FrameAnalysis, out: &mut Vec<Segment>) {
     }));
 }
 
-fn with_alpha(color: Color, a: f32) -> [f32; 4] {
-    [color.r, color.g, color.b, a]
+fn with_alpha([r, g, b]: Rgb, a: f32) -> [f32; 4] {
+    [r, g, b, a]
 }
 
 fn partitions(analysis: &FrameAnalysis, out: &mut Vec<Segment>) {
@@ -364,8 +382,8 @@ fn type_color(analysis: &FrameAnalysis, cu: &CodingUnit) -> [f32; 4] {
 }
 
 /// Lays out a number's digits inside the block's top-left corner. Glyph
-/// height scales with the block so text stays inside; the shader hides
-/// glyphs below a readability zoom threshold.
+/// height scales with the block so text stays inside; the renderer
+/// hides glyphs below [`MIN_VALUE_ZOOM`].
 fn push_value_glyphs(value: i64, rect: Rect, out: &mut Vec<Glyph>) {
     let mut digits: [u8; 12] = [0; 12];
     let mut n = 0;

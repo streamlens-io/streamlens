@@ -42,6 +42,9 @@ pub struct FrameRecord {
     /// H.264 open-GOP leading picture, or a picture inside an H.264 intra
     /// refresh), so a decode started at that keyframe cannot produce it.
     pub is_rasl: bool,
+    /// The container says to decode the picture but not to show it: it is
+    /// outside of the edit list. Its timestamps do not fit the others.
+    pub is_trimmed: bool,
     /// Presentation timestamp in nanoseconds.
     pub pts: Option<i64>,
     /// Decode timestamp in nanoseconds.

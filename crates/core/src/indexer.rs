@@ -13,7 +13,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use streamlens_media::{AccessUnit, Demuxer, Source};
-use streamlens_syntax::analyzer::{NalSummary, StreamProps};
+use streamlens_syntax::analyzer::{HeldPicture, NalSummary, StreamProps};
 use streamlens_syntax::diag::{Diagnostic, Diagnostics, Severity};
 use streamlens_syntax::h264::H264Analyzer;
 use streamlens_syntax::h265::H265Analyzer;
@@ -135,8 +135,6 @@ pub(crate) fn start(
                 &mut publish,
             );
             if let Err(e) = result {
-                // Before the first snapshot the caller gets the error;
-                // after it, what was published stays usable.
                 log::error!("indexing {source}: {e}");
                 let _ = first_tx.send(Err(e));
             }
@@ -200,7 +198,18 @@ fn run_pass(
     // A seek can land before the keyframe (MPEG-TS seeks by timestamp
     // search); frames before it reference pictures that were never read.
     let mut to_keyframe = start_ns.is_some();
-    while let Some(au) = demuxer.read()? {
+    loop {
+        let au = match demuxer.read() {
+            Ok(Some(au)) => au,
+            Ok(None) => break,
+            Err(e) if analyzed > 0 => {
+                // What was read stays usable, like a file that is cut off.
+                let message = format!("the stream could not be read further: {e}");
+                builder.diags.push(analyzed - 1, Severity::Error, message);
+                break;
+            }
+            Err(e) => return Err(e.into()),
+        };
         if cancel.load(Ordering::Relaxed) {
             return Ok(());
         }
@@ -248,6 +257,7 @@ fn run_pass(
             is_keyframe: summary.is_keyframe,
             is_idr: summary.is_idr,
             is_rasl: summary.is_rasl,
+            is_trimmed: au.trimmed,
             pts: au.pts_ns,
             dts: au.dts_ns,
             duration: au.duration_ns,
@@ -324,10 +334,18 @@ struct Builder {
     pending: Vec<Pending>,
     read: ReadBytes,
     period: u32,
+    /// The highest POCs of the period, ascending, with their timestamps; see
+    /// [`Builder::lost_restart`].
+    highest: Vec<(i32, Option<i64>)>,
     /// Insertions repeat the same parameter sets; share the bytes.
     last_block: Option<Arc<[u8]>>,
     stats: StatsAcc,
 }
+
+/// Pictures that can come before a picture in decoding order and after it in
+/// display order: max_num_reorder_frames (H.264, E.2.1) and
+/// sps_max_num_reorder_pics (H.265, 7.4.3.2.1) are not larger.
+const MAX_REORDER: usize = 16;
 
 /// Display order: by POC period, then POC, decode order breaking ties.
 fn display_key(p: &Pending) -> (u32, i32, u32) {
@@ -351,6 +369,7 @@ impl Builder {
             pending: Vec::new(),
             read: ReadBytes::default(),
             period: 0,
+            highest: Vec::with_capacity(MAX_REORDER + 2),
             last_block: None,
             stats: StatsAcc::default(),
         }
@@ -362,8 +381,14 @@ impl Builder {
         summary: AuSummary,
         insertion: Option<(usize, Vec<u8>)>,
     ) {
-        if summary.restarts_poc && frame.decode_index != 0 {
+        if summary.restarts_poc && frame.decode_index != 0 || self.lost_restart(&frame, &summary) {
             self.period += 1;
+            self.highest.clear();
+        }
+        let at = self.highest.partition_point(|h| h.0 <= frame.poc);
+        self.highest.insert(at, (frame.poc, frame.pts));
+        if self.highest.len() > MAX_REORDER + 1 {
+            self.highest.remove(0);
         }
         if let Some((at, bytes)) = insertion {
             let bytes = match &self.last_block {
@@ -380,6 +405,17 @@ impl Builder {
             );
         }
         self.pending.push((frame, summary, self.period));
+    }
+
+    /// The keyframe that restarted the POC is missing. Either more pictures
+    /// come before this one, and are shown after it, than a stream may have.
+    /// Or references are missing and the timestamps contradict the POC.
+    fn lost_restart(&self, frame: &FrameRecord, summary: &AuSummary) -> bool {
+        let mut after = self.highest.iter().filter(|h| h.0 > frame.poc);
+        let is_missing = |held: &HeldPicture| matches!(held, HeldPicture::Missing { .. });
+        after.clone().count() > MAX_REORDER
+            || summary.held.iter().any(is_missing)
+                && after.any(|(_, pts)| pts.is_some() && *pts < frame.pts)
     }
 
     /// Adds an access unit to the last frame, which is still pending (see
@@ -473,6 +509,9 @@ impl Builder {
         let mut found = Diagnostics::default();
         let display_to_decode = &self.display_to_decode;
         checks::timestamps(&self.frames, display_to_decode, frame_rate, &mut found);
+        if let Some((end, span)) = self.stats.pts_end.zip(self.span_ns) {
+            checks::missing_end(self.frames.len() as u32 - 1, end, span, &mut found);
+        }
         self.published_diags.extend(found.items);
     }
 
@@ -565,7 +604,7 @@ impl StatsAcc {
             }
             self.prev_keyframe = Some(f.decode_index);
         }
-        if let Some(pts) = f.pts {
+        if let Some(pts) = f.pts.filter(|_| !f.is_trimmed) {
             self.pts_start = Some(self.pts_start.map_or(pts, |s| s.min(pts)));
             let end = pts + f.duration.unwrap_or(0);
             self.pts_end = Some(self.pts_end.map_or(end, |e| e.max(end)));

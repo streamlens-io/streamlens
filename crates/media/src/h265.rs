@@ -174,10 +174,14 @@ unsafe fn extract_picture(
     if capture.coefficients {
         analysis.coefficients = Some(read_coefficients(img, window, subsampling));
     }
+    // libde265 says nothing about blocks that no slice has.
+    let is_damaged = de265_internals_has_decoding_errors(img) != 0
+        || analysis.superblocks.iter().any(|sb| sb.cus.len == 0);
     Ok(Picture {
         tag,
         image,
         analysis,
+        is_damaged,
     })
 }
 

@@ -1,17 +1,20 @@
 //! Checks over the frames of the whole stream.
 
+use std::sync::Arc;
+
 use streamlens_syntax::diag::{Diagnostics, Severity};
 use streamlens_types::FrameRecord;
 
 use crate::chunked::Chunked;
+use crate::decode::DecodedFrame;
 use crate::index::StreamIndex;
 use crate::Error;
 
 /// Rounding of the timestamps in the container (MKV: 1 ms).
 const ROUNDING_NS: i64 = 1_100_000;
 
-/// Compares the timestamps, in display order, with each other and with the
-/// frame rate in the parameter sets.
+/// Compares the timestamps of the shown frames, in display order, with each
+/// other and with the frame rate in the parameter sets.
 pub(crate) fn timestamps(
     frames: &Chunked<FrameRecord>,
     display_to_decode: &Chunked<u32>,
@@ -22,6 +25,9 @@ pub(crate) fn timestamps(
     let mut steps: Vec<(u32, i64)> = Vec::with_capacity(frames.len());
     let mut previous = None;
     for &d in display_to_decode.iter() {
+        if frames[d as usize].is_trimmed {
+            continue;
+        }
         let pts = frames[d as usize].pts;
         if let Some((pts, previous)) = pts.zip(previous) {
             steps.push((d, pts - previous));
@@ -68,16 +74,47 @@ pub(crate) fn timestamps(
             let ms = gap as f64 / 1e6;
             let message = format!("gap of {ms:.1} ms in the timestamps: room for {lost} more");
             diags.push(d, Severity::Warning, message);
+        } else if run.iter().all(|s| s.1 > 0 && !is_regular(s.1)) {
+            let (ms, usual) = (run[0].1 as f64 / 1e6, step / 1e6);
+            let message = format!("uneven timestamps: a step of {ms:.1} ms, not {usual:.1} ms");
+            diags.push(d, Severity::Info, message);
         }
     }
 }
 
-/// How bad it is that a frame has no picture, and why.
-pub(crate) fn without_picture(
+/// Compares the end of the last frame with the end of the container, both in
+/// ns: a file that was cut off still declares its full length.
+pub(crate) fn missing_end(last: u32, frames_end: i64, span: (i64, i64), diags: &mut Diagnostics) {
+    /// Other tracks can be a little longer than the video.
+    const TOLERANCE_NS: i64 = 1_000_000_000;
+    let missing = span.0 + span.1 - frames_end;
+    if missing > TOLERANCE_NS {
+        let message = format!(
+            "the video ends {:.1} s before the end that the container declares",
+            missing as f64 / 1e9
+        );
+        diags.push(last, Severity::Warning, message);
+    }
+}
+
+/// What is wrong with the decoded picture of a frame.
+pub fn picture_problem(
     index: &StreamIndex,
     decode_index: u32,
-    error: &Error,
-) -> (Severity, String) {
+    picture: &Result<Arc<DecodedFrame>, Error>,
+) -> Option<(Severity, String)> {
+    match picture {
+        Ok(frame) if frame.is_damaged => {
+            let message = "the picture has errors: the decoder could not read all of its blocks";
+            Some((Severity::Error, message.into()))
+        }
+        Ok(_) => None,
+        Err(e) => Some(without_picture(index, decode_index, e)),
+    }
+}
+
+/// How bad it is that a frame has no picture, and why.
+fn without_picture(index: &StreamIndex, decode_index: u32, error: &Error) -> (Severity, String) {
     /// Pictures a decoder can hold back (sps_max_dec_pic_buffering).
     const MAX_HELD: usize = 16;
     let i = decode_index as usize;
@@ -141,6 +178,36 @@ mod tests {
         let frames: Vec<u32> = found.iter().map(|(d, _)| *d).collect();
         assert_eq!(frames, [40, 20]);
         assert!(found[1].1.ends_with(": room for 2 more"), "{found:?}");
+    }
+
+    #[test]
+    fn a_late_picture_is_uneven() {
+        let mut pts: Vec<f64> = (0..60).map(|i| i as f64 * 40.0).collect();
+        pts[30] += 20.0;
+        let uneven = "uneven timestamps: a step of 60.0 ms, not 40.0 ms";
+        assert_eq!(problems(&pts, None), [(30, uneven.to_string())]);
+    }
+
+    #[test]
+    fn trimmed_frames_have_other_timestamps() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/h264_prog.mp4");
+        let (index, _) = crate::Indexer
+            .index(std::path::Path::new(path), |_| {})
+            .unwrap();
+        // The recording was 20 frames longer at its start.
+        let frames = |is_marked| {
+            (0..60).map(move |i| FrameRecord {
+                pts: Some(if i < 20 { i } else { i - 20 } * 40_000_000),
+                is_trimmed: is_marked && i < 20,
+                ..index.frames[0].clone()
+            })
+        };
+        for (is_marked, count) in [(true, 0), (false, 1)] {
+            let frames = frames.clone()(is_marked).collect();
+            let mut diags = Diagnostics::default();
+            timestamps(&frames, &(0..60).collect(), None, &mut diags);
+            assert_eq!(diags.items.len(), count, "{:?}", diags.items);
+        }
     }
 
     #[test]

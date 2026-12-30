@@ -1,13 +1,24 @@
 //! Container demuxing with libavformat: yields the first H.264/H.265 track
 //! of a file as Annex B access units, one per picture.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use streamlens_types::Codec;
 
 use crate::annexb::{self, LengthPrefixed};
 use crate::ffi::ffmpeg::*;
-use crate::ffi::{av_error_string, AVERROR_EOF, AV_NOPTS_VALUE};
+use crate::ffi::{av_error_string, AVERROR_EOF, AVERROR_INVALIDDATA, AV_NOPTS_VALUE};
 use crate::input::{self, Source};
 use crate::Error;
+
+static IS_SILENT: AtomicBool = AtomicBool::new(false);
+
+/// Turns off the messages that FFmpeg writes to stderr.
+pub fn silence_ffmpeg() {
+    IS_SILENT.store(true, Ordering::Relaxed);
+    // SAFETY: only sets a global level.
+    unsafe { av_log_set_level(AV_LOG_QUIET) };
+}
 
 /// One access unit as read from the container. Borrows the demuxer;
 /// valid until the next [`Demuxer::read`] call.
@@ -23,6 +34,9 @@ pub struct AccessUnit<'a> {
     pub duration_ns: Option<i64>,
     /// The container marks this packet as a random access point.
     pub keyframe: bool,
+    /// The container says to decode the packet but not to show the picture
+    /// (outside of the edit list).
+    pub trimmed: bool,
     /// Why the packet is not complete (the file is cut off or damaged); `data`
     /// has only the NALs before the damage.
     pub damage: Option<Error>,
@@ -73,8 +87,9 @@ impl Demuxer {
         // whatever was allocated when an early return happens.
         unsafe {
             // Info level logs every HLS segment open.
-            static QUIET: std::sync::Once = std::sync::Once::new();
-            QUIET.call_once(|| av_log_set_level(AV_LOG_WARNING as i32));
+            if !IS_SILENT.load(Ordering::Relaxed) {
+                av_log_set_level(AV_LOG_WARNING as i32);
+            }
             d.fmt = avformat_alloc_context();
             if d.fmt.is_null() {
                 return Err(Error::Ffmpeg {
@@ -90,6 +105,9 @@ impl Demuxer {
             let ret =
                 avformat_open_input(&mut d.fmt, cpath.as_ptr(), std::ptr::null(), &mut options);
             av_dict_free(&mut options);
+            if ret == AVERROR_INVALIDDATA {
+                return Err(Error::NotAVideo);
+            }
             check("avformat_open_input", ret)?;
             d.format_name = std::ffi::CStr::from_ptr((*(*d.fmt).iformat).name)
                 .to_string_lossy()
@@ -273,6 +291,7 @@ impl Demuxer {
             dts_ns: ns(p.dts),
             duration_ns: (p.duration > 0).then(|| to_ns(p.duration, self.time_base)),
             keyframe: p.flags & AV_PKT_FLAG_KEY as i32 != 0,
+            trimmed: p.flags & AV_PKT_FLAG_DISCARD as i32 != 0,
             damage,
             new_config_nals: new_config.then(|| self.config_nals()),
             progress: if self.file_size > 0 && p.pos >= 0 {

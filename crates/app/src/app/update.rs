@@ -4,18 +4,18 @@ use std::sync::Arc;
 
 use iced::widget::pane_grid;
 use iced::Task;
+use streamlens_core::color::ColorMatrix;
+use streamlens_core::overlays::{self, Overlay};
+use streamlens_core::{goto, Source};
+use streamlens_types::Capture;
 
 use crate::panels::{self, DockTab, Tab};
 use crate::widgets::barchart::{self, ChartOrder};
-use crate::widgets::frame_view::{self, ChannelMode, ColorMatrix, Zoom};
-use crate::widgets::overlays::{self, Overlay};
+use crate::widgets::frame_view::{self, ChannelMode, Zoom};
 use crate::widgets::overview;
 use crate::worker::{self, Command};
 
-use streamlens_core::Source;
-use streamlens_types::Capture;
-
-use super::{dialogs, goto, App, DiffMode, Message, Pane, Playback, Stage};
+use super::{dialogs, App, DiffMode, Message, Pane, Playback, Stage};
 
 impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {

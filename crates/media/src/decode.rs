@@ -12,6 +12,8 @@ pub struct Picture {
     pub tag: u32,
     pub image: PlanarImage,
     pub analysis: FrameAnalysis,
+    /// The data had errors: parts of the picture are missing or replaced.
+    pub is_damaged: bool,
 }
 
 /// The block lists of a [`FrameAnalysis`] while a decoder fills them. It

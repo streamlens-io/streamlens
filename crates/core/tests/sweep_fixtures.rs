@@ -201,3 +201,38 @@ fn sweep_says_why_a_picture_is_missing() {
     assert!(lost.iter().all(|p| p.severity == Severity::Error));
     std::fs::remove_file(&path).ok();
 }
+
+/// The decoders give a picture for damaged data, too.
+#[test]
+fn sweep_reports_a_damaged_picture() {
+    for name in ["h264_prog.264", "hevc_8bit.265"] {
+        let mut data = std::fs::read(fixture(name)).unwrap();
+        let good = Session::open(fixture(name), |_| {}).unwrap().index();
+        let hit = &good.frames[40];
+        let middle = hit.file_offset as usize + hit.size_bytes as usize / 2;
+        for byte in &mut data[middle..middle + 8] {
+            *byte ^= 0x55;
+        }
+        let path = std::env::temp_dir().join(format!("streamlens-{}-{name}", std::process::id()));
+        std::fs::write(&path, data).unwrap();
+
+        let session = Session::open(&path, |_| {}).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sweep = Sweep::spawn(session.share(), None, move |_, _, batch| {
+            tx.send(batch).unwrap();
+        });
+        let batches: Vec<_> = rx.iter().collect();
+        drop(sweep);
+        std::fs::remove_file(&path).ok();
+
+        let frames: usize = batches.iter().map(|b| b.frames.len()).sum();
+        assert_eq!(
+            frames,
+            good.frames.len(),
+            "{name}: every frame has a picture"
+        );
+        let problems = batches.iter().flat_map(|b| &b.problems.items);
+        let problems: Vec<_> = problems.map(|p| (p.severity, p.decode_index)).collect();
+        assert_eq!(problems, [(Severity::Error, 40)], "{name}");
+    }
+}

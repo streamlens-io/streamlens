@@ -23,6 +23,26 @@ installed.
   `.AppImage` (`chmod +x` and run) or the `.tar.gz` with the bare binary.
 - **Windows** (x86_64): unzip and run `streamlens.exe`.
 
+## Command line
+
+`streamlens-cli` gives the same data in the terminal, for scripts and for
+agents. `--json` prints JSON with the same names.
+
+```sh
+streamlens-cli info video.mp4                     # what the stream is
+streamlens-cli check video.mp4                    # what is wrong with it
+streamlens-cli frames video.mp4 --sort size       # the largest frames
+streamlens-cli frames video.mp4 1:20..1:25 --show size,slice_qp,qp_mean,skip
+streamlens-cli frames video.mp4 --by gop          # bitrate and more per GOP
+streamlens-cli frame video.mp4 132                # everything about frame 132
+streamlens-cli headers video.mp4 key:1 --nal SPS  # the SPS, field by field
+streamlens-cli blocks video.mp4 132 --map qp      # the QP of each part of the picture
+streamlens-cli blocks video.mp4 132 --at 640,360  # everything about one block
+streamlens-cli image video.mp4 132 --overlay qp -o qp.png
+```
+
+`--help` of a command lists its columns and the ways to select frames.
+
 ## Build from source
 
 Build dependencies: Rust (stable), git, curl, cmake, a C/C++ toolchain,
@@ -43,6 +63,7 @@ pacman -S git make diffutils mingw-w64-x86_64-{toolchain,cmake,ninja,nasm,pkg-co
 ```sh
 ./vendor/build-decoders.sh      # fetch + patch + build the analysis decoders (once)
 cargo run --release -p streamlens -- video.mp4
+cargo run --release -p streamlens-cli -- info video.mp4
 ```
 
 On macOS, `just bundle` assembles `target/StreamLens.app` (proper Dock name

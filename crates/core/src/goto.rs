@@ -1,10 +1,12 @@
 //! "Go to" targets: a time from the start of the stream or a frame number,
 //! resolved to a decode index against the (possibly still growing) index.
 
-use streamlens_core::StreamIndex;
+use streamlens_types::FrameRecord;
+
+use crate::StreamIndex;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Target {
+pub enum Target {
     /// Nanoseconds from the start of the stream (see [`origin`]).
     Time(i64),
     /// Display-order frame number, as the legend shows it.
@@ -13,7 +15,7 @@ pub(super) enum Target {
 
 /// Parses `1:30:00`, `90:00.5`, `1h30m`, `90m`, `5400s`, `#1234` or `1234`
 /// (a frame number).
-pub(super) fn parse(input: &str) -> Result<Target, String> {
+pub fn parse(input: &str) -> Result<Target, String> {
     let s = input.trim();
     let invalid = || format!("Cannot read \"{s}\". Use 1:30:00, 90m, 5400s or a frame number.");
     if s.is_empty() {
@@ -66,7 +68,7 @@ pub(super) fn parse(input: &str) -> Result<Target, String> {
 
 /// Where a "Go to" lands.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Resolved {
+pub enum Resolved {
     /// An indexed frame (decode index).
     Frame(u32),
     /// A time in the stream but outside the indexed part (ns timestamp):
@@ -76,45 +78,44 @@ pub(super) enum Resolved {
 
 /// The timestamp times are counted from: the container's start time, so it
 /// stays put when indexing starts again mid-stream.
-pub(super) fn origin(index: &StreamIndex) -> Option<i64> {
+pub fn origin(index: &StreamIndex) -> Option<i64> {
     match index.span_ns {
         Some((start, _)) => Some(start),
-        None => pts_at(index, 0).filter(|_| index.start_ns.is_none()),
+        None => index
+            .shown()
+            .next()?
+            .pts
+            .filter(|_| index.start_ns.is_none()),
     }
 }
 
 /// Origin and length (ns) of the whole stream, for a time axis: when the
 /// container reports a duration and the frames have timestamps.
-pub(super) fn timeline(index: &StreamIndex) -> Option<(i64, i64)> {
+pub fn timeline(index: &StreamIndex) -> Option<(i64, i64)> {
     let (_, len) = index.span_ns.filter(|&(_, len)| len > 0)?;
-    pts_at(index, 0)?;
+    index.shown().next()?.pts?;
     Some((origin(index)?, len))
-}
-
-fn pts_at(index: &StreamIndex, display: u32) -> Option<i64> {
-    index
-        .decode_for_display(display)
-        .and_then(|d| index.frames[d as usize].pts)
 }
 
 /// Decode index of the last frame shown at or before timestamp `at`, the
 /// first frame when `at` precedes it.
-pub(super) fn frame_at(index: &StreamIndex, at: i64) -> u32 {
-    // Timestamps rise in display order: the first frame after `at`, minus
-    // one.
-    let (mut lo, mut hi) = (0, index.frames.len() as u32);
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        if pts_at(index, mid).is_some_and(|p| p <= at) {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
-    }
-    index.decode_for_display(lo.saturating_sub(1)).unwrap_or(0)
+pub fn frame_at(index: &StreamIndex, at: i64) -> u32 {
+    let mut before = index
+        .shown()
+        .rev()
+        .skip_while(|f| f.pts.is_none_or(|p| p > at));
+    let frame = before.next().or_else(|| index.shown().next());
+    frame.map_or(0, |f| f.decode_index)
 }
 
-pub(super) fn resolve(index: &StreamIndex, target: Target) -> Result<Resolved, String> {
+/// When the last picture ends, in ns from the [`origin`]. A picture without a
+/// duration still has a moment.
+pub fn end(index: &StreamIndex) -> Option<i64> {
+    let end = |f: &FrameRecord| Some(f.pts? + f.duration.unwrap_or(0).max(1));
+    Some(index.shown().filter_map(end).max()? - origin(index)?)
+}
+
+pub fn resolve(index: &StreamIndex, target: Target) -> Result<Resolved, String> {
     let n = index.frames.len() as u32;
     match target {
         Target::Frame(f) if f < n => index
@@ -124,30 +125,28 @@ pub(super) fn resolve(index: &StreamIndex, target: Target) -> Result<Resolved, S
         Target::Frame(_) if index.complete => Err(format!("The indexed stream has {n} frames.")),
         Target::Frame(_) => Err(format!("Not indexed yet: {n} frames so far.")),
         Target::Time(t) => {
-            let (Some(origin), Some(first), Some(last)) =
-                (origin(index), pts_at(index, 0), pts_at(index, n - 1))
-            else {
+            let first = index.shown().next().and_then(|f| f.pts);
+            let (Some(origin), Some(first), Some(last)) = (origin(index), first, end(index)) else {
                 return Err("The stream has no timestamps. Use a frame number.".into());
             };
             let at = origin + t;
-            let end = index.span_ns.map(|(start, len)| start + len);
+            let span_end = index.span_ns.map(|(start, len)| start + len);
             if at < first {
                 // Before the first frame: indexing started mid-stream, the
                 // container starts a little earlier, or the start's seek
                 // landed on the next keyframe (MPEG-TS).
-                return Ok(match (index.start_ns, end) {
+                return Ok(match (index.start_ns, span_end) {
                     (Some(start), Some(_)) if at < start => Resolved::Outside(at),
                     _ => Resolved::Frame(frame_at(index, first)),
                 });
             }
-            if at <= last {
+            if t < last {
                 return Ok(Resolved::Frame(frame_at(index, at)));
             }
-            match end {
-                _ if index.complete => Err(format!(
-                    "The stream ends at {}.",
-                    format_duration(last - origin)
-                )),
+            match span_end {
+                _ if index.complete => {
+                    Err(format!("The stream ends at {}.", format_duration(last)))
+                }
                 Some(end) if at >= end => Err(format!(
                     "The stream ends at {}.",
                     format_duration(end - origin)
@@ -155,7 +154,7 @@ pub(super) fn resolve(index: &StreamIndex, target: Target) -> Result<Resolved, S
                 Some(_) => Ok(Resolved::Outside(at)),
                 None => Err(format!(
                     "Not indexed yet: the index reaches {}.",
-                    format_duration(last - origin)
+                    format_duration(last)
                 )),
             }
         }
@@ -163,7 +162,7 @@ pub(super) fn resolve(index: &StreamIndex, target: Target) -> Result<Resolved, S
 }
 
 /// `h:mm:ss` of a duration in ns.
-pub(super) fn format_duration(ns: i64) -> String {
+pub fn format_duration(ns: i64) -> String {
     let s = ns / 1_000_000_000;
     format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }
@@ -190,7 +189,7 @@ mod tests {
     fn resolves_against_the_index() {
         // 75 frames at 25 fps, keyframes every second.
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/h264_prog.mp4");
-        let (index, _) = streamlens_core::Indexer
+        let (index, _) = crate::Indexer
             .index(std::path::Path::new(path), |_| {})
             .unwrap();
         let display = |t| goto_display(&index, t);
@@ -199,9 +198,11 @@ mod tests {
         assert_eq!(display(Target::Time(S)), Ok(25));
         assert_eq!(display(Target::Time(S + S / 50)), Ok(25));
         assert_eq!(display(Target::Frame(74)), Ok(74));
+        // The last picture is on the screen for 40 ms.
+        assert_eq!(display(Target::Time(3 * S - 1)), Ok(74));
         assert_eq!(
             display(Target::Time(3 * S)),
-            Err("The stream ends at 0:00:02.".into())
+            Err("The stream ends at 0:00:03.".into())
         );
         assert_eq!(
             display(Target::Frame(75)),
@@ -210,10 +211,9 @@ mod tests {
 
         // Indexed from the keyframe at 1 s: times count from the stream
         // start still, and earlier ones are outside.
-        let source = streamlens_core::Source::parse(path);
+        let source = crate::Source::parse(path);
         let part =
-            streamlens_core::Session::open_progressive(&source, Some(S + S / 2), |_| {}, |_| {})
-                .unwrap();
+            crate::Session::open_progressive(&source, Some(S + S / 2), |_| {}, |_| {}).unwrap();
         while !part.index().complete {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -226,15 +226,15 @@ mod tests {
         assert_eq!(goto_display(&index, Target::Time(2 * S)), Ok(25));
         assert_eq!(
             goto_display(&index, Target::Time(3 * S)),
-            Err("The stream ends at 0:00:02.".into())
+            Err("The stream ends at 0:00:03.".into())
         );
 
         // MPEG-TS starts at the keyframe after the target (3.48 s for
         // 2.98 s); the target itself is then frame 0, not outside again.
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/h264.ts");
         let start = 2_980_000_000;
-        let part = streamlens_core::Session::open_progressive(
-            &streamlens_core::Source::parse(path),
+        let part = crate::Session::open_progressive(
+            &crate::Source::parse(path),
             Some(start),
             |_| {},
             |_| {},

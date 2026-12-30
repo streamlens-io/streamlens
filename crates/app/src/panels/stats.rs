@@ -2,8 +2,8 @@
 
 use iced::widget::{column, container, row, scrollable, text};
 use iced::{Element, Fill};
-use streamlens_core::StreamIndex;
-use streamlens_types::{FrameAnalysis, FrameType, PredMode};
+use streamlens_core::{BlockStats, StreamIndex};
+use streamlens_types::{FrameAnalysis, FrameType};
 
 use super::pred_mode_color;
 use crate::app::Message;
@@ -127,92 +127,35 @@ pub fn view<'a>(
     }
     col = col.push(stat_row(1, "slice QP", format!("{qp_min}..{qp_max}"), None));
 
-    if let Some(a) = analysis {
+    if let Some(s) = analysis.and_then(BlockStats::of) {
         col = col.push(text("").size(6));
         col = col.push(text("Picture (per-block)").size(14));
-        let mut pred_counts: [(PredMode, u32); 5] = [
-            (PredMode::Intra, 0),
-            (PredMode::Inter, 0),
-            (PredMode::Skip, 0),
-            (PredMode::Direct, 0),
-            (PredMode::Pcm, 0),
-        ];
-        let mut pred_area = [0u64; 5];
-        let (mut bqp_min, mut bqp_max) = (i8::MAX, i8::MIN);
-        let mut mv_count = 0u64;
-        let mut zero_mvs = 0u64;
-        let (mut mv_max_x, mut mv_max_y) = (0u32, 0u32);
-        let (mut mv_sum_x, mut mv_sum_y) = (0u64, 0u64);
-        for cu in &a.cus {
-            bqp_min = bqp_min.min(cu.qp);
-            bqp_max = bqp_max.max(cu.qp);
-            let k = pred_counts
-                .iter()
-                .position(|(m, _)| *m == cu.pred)
-                .unwrap_or(0);
-            pred_counts[k].1 += 1;
-            pred_area[k] += cu.rect.w as u64 * cu.rect.h as u64;
-            for pu in a.pus_of(cu) {
-                if let Some(inter) = &pu.inter {
-                    for mv in inter.mv.iter().flatten() {
-                        mv_count += 1;
-                        if mv.x == 0 && mv.y == 0 {
-                            zero_mvs += 1;
-                        }
-                        mv_max_x = mv_max_x.max(mv.x.unsigned_abs() as u32);
-                        mv_max_y = mv_max_y.max(mv.y.unsigned_abs() as u32);
-                        mv_sum_x += mv.x.unsigned_abs() as u64;
-                        mv_sum_y += mv.y.unsigned_abs() as u64;
-                    }
-                }
-            }
-        }
-        let total_area: u64 = pred_area.iter().sum::<u64>().max(1);
-
         col = col.push(category("prediction (by area)"));
-        col = col.push(stat_row(1, "coding units", a.cus.len().to_string(), None));
-        for (i, (mode, n)) in pred_counts.iter().enumerate() {
-            if *n > 0 {
-                let frac = pred_area[i] as f32 / total_area as f32;
-                col = col.push(stat_row(
-                    1,
-                    &format!("{mode:?}"),
-                    format!("{n} ({:.1}%)", frac * 100.0),
-                    Some((frac, pred_mode_color(*mode))),
-                ));
-            }
-        }
         col = col.push(stat_row(
             1,
-            "block QP",
-            format!("{bqp_min}..{bqp_max}"),
+            "coding units",
+            s.coding_units.to_string(),
             None,
         ));
+        for share in s.modes.iter().filter(|m| m.count > 0) {
+            col = col.push(stat_row(
+                1,
+                &format!("{:?}", share.mode),
+                format!("{} ({:.1}%)", share.count, share.area * 100.0),
+                Some((share.area as f32, pred_mode_color(share.mode))),
+            ));
+        }
+        let (qp_min, qp_max) = s.qp_range;
+        col = col.push(stat_row(1, "block QP", format!("{qp_min}..{qp_max}"), None));
 
         col = col.push(category("mv"));
-        col = col.push(stat_row(1, "count", mv_count.to_string(), None));
-        if mv_count > 0 {
-            col = col.push(stat_row(
-                1,
-                "max |x| / |y|",
-                format!(
-                    "{:.2} / {:.2} px",
-                    mv_max_x as f32 / 4.0,
-                    mv_max_y as f32 / 4.0
-                ),
-                None,
-            ));
-            col = col.push(stat_row(
-                1,
-                "avg |x| / |y|",
-                format!(
-                    "{:.2} / {:.2} px",
-                    mv_sum_x as f32 / mv_count as f32 / 4.0,
-                    mv_sum_y as f32 / mv_count as f32 / 4.0
-                ),
-                None,
-            ));
-            col = col.push(stat_row(1, "zero vectors", zero_mvs.to_string(), None));
+        let count = s.motion.map_or(0, |m| m.count);
+        col = col.push(stat_row(1, "count", count.to_string(), None));
+        if let Some(m) = s.motion {
+            let pixels = |(x, y): (f64, f64)| format!("{x:.2} / {y:.2} px");
+            col = col.push(stat_row(1, "max |x| / |y|", pixels(m.max), None));
+            col = col.push(stat_row(1, "avg |x| / |y|", pixels(m.mean), None));
+            col = col.push(stat_row(1, "zero vectors", m.zero.to_string(), None));
         }
     }
 

@@ -3,15 +3,17 @@
 
 use iced::widget::{button, canvas, container, row, shader, text};
 use iced::{Element, Fill, Theme};
+use streamlens_core::color::ColorMatrix;
+use streamlens_core::goto;
 use streamlens_types::FrameType;
 
 use crate::panels::DockTab;
 use crate::theme;
 use crate::widgets::barchart::{BarChart, ChartOrder};
-use crate::widgets::frame_view::{ChannelMode, ColorMatrix, Zoom};
+use crate::widgets::frame_view::{ChannelMode, Zoom};
 use crate::widgets::overview::Overview;
 
-use super::{frame_type_name, goto, title_style_container, App, Message, Pane, Playback};
+use super::{frame_type_name, title_style_container, App, Message, Pane, Playback};
 
 impl App {
     pub(super) fn toolbar(&self) -> Element<'_, Message> {

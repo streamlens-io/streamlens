@@ -2,7 +2,7 @@
 
 mod h264_writer;
 
-use streamlens_core::{HeldPicture, Indexer};
+use streamlens_core::{goto, HeldPicture, Indexer, Session, Severity};
 use streamlens_types::{Codec, FrameType};
 
 fn fixture(name: &str) -> std::path::PathBuf {
@@ -425,6 +425,118 @@ fn indexes_the_frames_of_a_cut_off_mp4() {
     assert_eq!(last.decode_index, 39, "the last frame there is");
 }
 
+/// A cut without a new encode keeps the frames from the keyframe on and
+/// trims them with an edit list.
+#[test]
+fn a_time_does_not_find_a_trimmed_frame() {
+    let path = std::env::temp_dir().join(format!("streamlens-trim-{}.mp4", std::process::id()));
+    let status = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-ss", "1.5", "-i"])
+        .arg(fixture("h264_prog.mp4"))
+        .args(["-c", "copy"])
+        .arg(&path)
+        .status()
+        .expect("ffmpeg available");
+    assert!(status.success());
+    let index = Indexer.index(&*path, |_| {});
+    std::fs::remove_file(&path).unwrap();
+
+    let index = index.expect("index").0;
+    assert_eq!(index.frames.len(), 50, "from the keyframe at 1 s");
+    let trimmed = index.frames.iter().filter(|f| f.is_trimmed).count();
+    assert!((12..=13).contains(&trimmed), "{trimmed}");
+    assert_eq!(index.shown().count(), 50 - trimmed);
+    let first = index.shown().next().unwrap().decode_index;
+    let start = goto::resolve(&index, goto::Target::Time(0));
+    assert_eq!(start, Ok(goto::Resolved::Frame(first)));
+    assert_eq!(index.diagnostics.len(), 0);
+}
+
+/// Matroska reads a cut-off file like a short one.
+#[test]
+fn reports_that_the_end_of_an_mkv_is_missing() {
+    assert_eq!(index("hevc_10bit.mkv").diagnostics.len(), 0);
+    let data = std::fs::read(fixture("hevc_10bit.mkv")).unwrap();
+    let path = std::env::temp_dir().join(format!("streamlens-cut-{}.mkv", std::process::id()));
+    std::fs::write(&path, &data[..data.len() / 2]).unwrap();
+    let index = Indexer.index(&*path, |_| {});
+    std::fs::remove_file(&path).unwrap();
+
+    let index = index.expect("index").0;
+    let last = index.diagnostics.last().expect("the damage is reported");
+    assert_eq!(last.decode_index, index.frames.len() as u32 - 1);
+    let start = "the video ends 1.";
+    assert!(last.message.starts_with(start), "{}", last.message);
+}
+
+/// Serves `data` over HTTP but closes each connection after `limit` bytes of
+/// it. Returns the URL.
+fn serve_with_lost_connection(data: Vec<u8>, limit: usize, name: &str) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/{name}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut start = 0;
+            for line in BufReader::new(&stream).lines().map_while(Result::ok) {
+                let line = line.to_lowercase();
+                if let Some(range) = line.strip_prefix("range: bytes=") {
+                    start = range.split('-').next().unwrap().parse().unwrap();
+                }
+                if line.is_empty() {
+                    break;
+                }
+            }
+            let (last, size, rest) = (data.len() - 1, data.len(), data.len() - start);
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{last}/{size}\r\n\
+                 Content-Length: {rest}\r\nConnection: close\r\n\r\n"
+            );
+            let body = &data[start.min(limit)..limit];
+            // The client closes the connection when it seeks.
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body);
+        }
+    });
+    url
+}
+
+#[test]
+fn a_read_error_keeps_the_frames_before_it() {
+    let data = std::fs::read(fixture("h264.ts")).unwrap();
+    let limit = data.len() * 6 / 10;
+    let url = serve_with_lost_connection(data, limit, "a.ts");
+    let source = streamlens_core::Source::parse(&url);
+
+    let (blocking, _) = Indexer.index(source.clone(), |_| {}).unwrap();
+    let mut session = Session::open_progressive(&source, None, |_| {}, |_| {}).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !session.index().complete {
+        assert!(std::time::Instant::now() < deadline, "never complete");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    for index in [&blocking, &*session.index()] {
+        let n = index.frames.len() as u32;
+        assert!((40..50).contains(&n), "{n} frames");
+        let error = index
+            .diagnostics
+            .iter()
+            .find(|d| d.message.contains("could not be read further"))
+            .expect("the error is reported");
+        assert_eq!(
+            (error.severity, error.decode_index),
+            (Severity::Error, n - 1)
+        );
+    }
+    // The frames before the error have a picture.
+    let n = session.index().frames.len() as u32;
+    for i in 0..n - 1 {
+        session
+            .frame(i)
+            .unwrap_or_else(|e| panic!("frame {i}: {e}"));
+    }
+}
+
 #[test]
 fn reads_the_colors_of_the_stream() {
     for (name, bsf, format) in [
@@ -470,5 +582,26 @@ fn h264_frames_have_the_poc_of_their_first_field() {
             !pocs.is_empty() && pocs.iter().all(|&p| p == 0),
             "{name}: {pocs:?}"
         );
+    }
+}
+
+/// Without its second keyframe the POC falls, and nothing says why.
+#[test]
+fn a_lost_keyframe_does_not_mix_the_frames_around_it() {
+    const PACKET: usize = 188;
+    // With the second one, too few pictures are out of order to be sure
+    // without the timestamps.
+    for (packets, count, keys) in [(200..260, 70, 2), (200..300, 66, 2)] {
+        let mut data = std::fs::read(fixture("h264.ts")).unwrap();
+        data.drain(packets.start * PACKET..packets.end * PACKET);
+        let path = std::env::temp_dir().join(format!("streamlens-lost-{}.ts", std::process::id()));
+        std::fs::write(&path, data).unwrap();
+        let (cut, _) = Indexer.index(&path, |_| {}).unwrap();
+        std::fs::remove_file(&path).ok();
+
+        let keyframes = cut.frames.iter().filter(|f| f.is_keyframe).count();
+        assert_eq!((cut.frames.len(), keyframes), (count, keys));
+        let times: Vec<_> = cut.shown().map(|f| f.pts.unwrap()).collect();
+        assert!(times.is_sorted(), "{packets:?}: {times:?}");
     }
 }
