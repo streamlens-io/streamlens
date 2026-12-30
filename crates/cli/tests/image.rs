@@ -52,9 +52,10 @@ fn expected_colors(name: &str, width: usize, format: &str) -> Vec<u8> {
         .output()
         .expect("ffmpeg available");
     let samples: Vec<f64> = if format.ends_with("10le") {
-        let pairs = output.stdout.chunks_exact(2);
+        let (pairs, _) = output.stdout.as_chunks();
         pairs
-            .map(|s| f64::from(u16::from_le_bytes([s[0], s[1]])) / 4.0)
+            .iter()
+            .map(|&s| f64::from(u16::from_le_bytes(s)) / 4.0)
             .collect()
     } else {
         output.stdout.iter().map(|&s| f64::from(s)).collect()
